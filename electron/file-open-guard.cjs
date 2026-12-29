@@ -1,7 +1,7 @@
-// Checks on file paths that Kaona Wheel turns into "recent file" slices
+// Checks on file paths that Kaolu Ring turns into "recent file" slices
 // (recent captures, recent downloads) and on what a click on them may do.
 //
-// A path can come from Kaona Capture's bridge or from the window
+// A path can come from Kaolu Capture's bridge or from the window
 // (wheel:executeAction), so it is checked where it is used:
 //  - only local absolute paths: no UNC or device path (\\server\share,
 //    \\?\, //host), no URL; checked before any disk access, so a network
@@ -17,6 +17,10 @@
 const nodeFs = require("node:fs");
 const nodeOs = require("node:os");
 const path = require("node:path");
+const { SUITE_APPS } = require("./suite-apps.cjs");
+
+/** Folders of the capture app, under its current name and its earlier ones. */
+const CLIP_FOLDERS = SUITE_APPS["kaona-capture"].names;
 
 /** Extensions Wheel lists as recent captures (same list as the disk scan). */
 const CAPTURE_MEDIA_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".pdf"]);
@@ -60,7 +64,7 @@ function isInsideRoot(candidate, root, platform = process.platform) {
 }
 
 /**
- * Folders whose files may become recent-file slices: Kaona Capture's own
+ * Folders whose files may become recent-file slices: Kaolu Capture's own
  * folders, Screenshots, the Desktop (Capture's default output) and
  * Downloads. `knownDirs` adds the system's own locations (Electron's
  * app.getPath, which OneDrive may redirect).
@@ -71,9 +75,9 @@ function recentFileRoots({ home = nodeOs.homedir(), platform = process.platform,
   const pictures = [pathApi.join(home, "Pictures"), knownDirs.pictures].filter(Boolean);
   const videos = [pathApi.join(home, videosName), knownDirs.videos].filter(Boolean);
   const captures = [
-    ...pictures.map((d) => pathApi.join(d, "Kaona Capture")),
+    ...pictures.flatMap((d) => CLIP_FOLDERS.map((n) => pathApi.join(d, n))),
     ...pictures.map((d) => pathApi.join(d, "Screenshots")),
-    ...videos.map((d) => pathApi.join(d, "Kaona Capture")),
+    ...videos.flatMap((d) => CLIP_FOLDERS.map((n) => pathApi.join(d, n))),
   ];
   const desktop = [pathApi.join(home, "Desktop"), knownDirs.desktop].filter(Boolean);
   const downloads = [pathApi.join(home, "Downloads"), knownDirs.downloads].filter(Boolean);
@@ -107,7 +111,7 @@ function resolveAllowedFile(p, roots, { platform = process.platform, fs = nodeFs
   return null;
 }
 
-/** A Kaona Capture library entry, kept only for a media file inside Capture's folders. */
+/** A Kaolu Capture library entry, kept only for a media file inside Capture's folders. */
 function vetCaptureLibraryPath(p, roots, opts = {}) {
   const platform = opts.platform || process.platform;
   if (!isLocalAbsolutePath(p, platform)) return null;

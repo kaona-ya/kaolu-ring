@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Publishes the Kaona Wheel installers of the current version to kaona-api (app "wheel"), with
+// Publishes the Kaolu Ring installers of the current version to kaona-api (app "wheel"), with
 // their Ed25519 signatures (.sig, scripts/sign-update.mjs), then updates the manifest.
 //
 //   node scripts/publish-release.mjs --dry-run              show what would be sent, send nothing
@@ -7,9 +7,9 @@
 //   node scripts/publish-release.mjs --only windows-x86_64  only these platforms (others kept)
 //
 // Files looked for (only those present are sent), and their published names:
-//   release/Kaona Wheel_<v>_x64-setup.exe       -> KaonaWheel_<v>_windows-x86_64.exe     (windows-x86_64)
-//   release/mac/Kaona-Wheel-<v>-macOS.zip       -> KaonaWheel_<v>_darwin-aarch64.zip     (darwin-aarch64)
-//   release/linux/kaona-wheel_<v>_amd64.deb     -> KaonaWheel_<v>_linux-x86_64-deb.deb   (linux-x86_64-deb)
+//   release/Kaolu Ring_<v>_x64-setup.exe       -> KaoluRing_<v>_windows-x86_64.exe     (windows-x86_64)
+//   release/mac/Kaolu-Ring-<v>-macOS.zip       -> KaoluRing_<v>_darwin-aarch64.zip     (darwin-aarch64)
+//   release/linux/kaolu-ring_<v>_amd64.deb     -> KaoluRing_<v>_linux-x86_64-deb.deb   (linux-x86_64-deb)
 //
 // Addresses are read from the environment, then from .env.local (see .env.example).
 // Address and token: scripts/publish-endpoint.mjs. KAONA_API_ADMIN_URL (e.g. https://admin.example.com:8443)
@@ -26,17 +26,18 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { localEnv } from "./local-env.mjs";
-import { describeTarget, isDryRun, resolvePublishTarget, resolveUpdatesToken, uploadRoute } from "./publish-endpoint.mjs";
+import { describeTarget, isDryRun, parseUploadApiUrl, parseUploadHost, resolvePublishTarget, resolveUpdatesToken, uploadRoute } from "./publish-endpoint.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const APP = "wheel";
+const { app: APP_NAME, slug: APP_SLUG, fileName: FILE_NAME } = JSON.parse(fs.readFileSync(path.join(ROOT, "electron", "brand.json"), "utf8"));
 
 /** Installers of `version` found in `releaseDir`, with their published names. */
 export function wheelCandidates({ version, releaseDir, exists = fs.existsSync, only = null }) {
   const list = [
-    { platform: "windows-x86_64", local: `Kaona Wheel_${version}_x64-setup.exe`, remote: `KaonaWheel_${version}_windows-x86_64.exe` },
-    { platform: "darwin-aarch64", local: path.join("mac", `Kaona-Wheel-${version}-macOS.zip`), remote: `KaonaWheel_${version}_darwin-aarch64.zip` },
-    { platform: "linux-x86_64-deb", local: path.join("linux", `kaona-wheel_${version}_amd64.deb`), remote: `KaonaWheel_${version}_linux-x86_64-deb.deb` },
+    { platform: "windows-x86_64", local: `${APP_NAME}_${version}_x64-setup.exe`, remote: `${FILE_NAME}_${version}_windows-x86_64.exe` },
+    { platform: "darwin-aarch64", local: path.join("mac", `${APP_NAME.replace(" ", "-")}-${version}-macOS.zip`), remote: `${FILE_NAME}_${version}_darwin-aarch64.zip` },
+    { platform: "linux-x86_64-deb", local: path.join("linux", `${APP_SLUG}_${version}_amd64.deb`), remote: `${FILE_NAME}_${version}_linux-x86_64-deb.deb` },
   ];
   return list
     .map((c) => ({ ...c, localPath: path.join(releaseDir, c.local) }))
@@ -64,6 +65,16 @@ function sha256File(file) {
   return hash.digest("hex");
 }
 
+/** PUT with the publication token. A redirect is an error: the request never goes to another address. */
+export function putWithToken(url, { token, contentType, body }) {
+  return fetch(url, {
+    method: "PUT",
+    redirect: "error",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": contentType },
+    body,
+  });
+}
+
 async function main(argv, env) {
   let target;
   try {
@@ -73,8 +84,6 @@ async function main(argv, env) {
     return 1;
   }
   const API_BASE = target.base;
-  const UPLOAD_HOST = env.KAONA_UPLOAD_HOST || "";
-  const UPLOAD_API = (env.KAONA_UPLOAD_API_URL || "").trim().replace(/\/+$/, "");
   const dryRun = isDryRun(argv, env);
   const onlyIdx = argv.indexOf("--only");
   const only = onlyIdx >= 0 && argv[onlyIdx + 1] ? argv[onlyIdx + 1].split(",").map((s) => s.trim()) : null;
@@ -85,7 +94,7 @@ async function main(argv, env) {
 
   const items = wheelCandidates({ version, releaseDir: path.join(ROOT, "release"), only });
   if (!items.length) {
-    console.error(`Aucun installeur Kaona Wheel ${version} dans release/.`);
+    console.error(`Aucun installeur Kaolu Ring ${version} dans release/.`);
     return 1;
   }
   const verify = spawnSync(
@@ -112,7 +121,7 @@ async function main(argv, env) {
     }
     if (target.via === "admin") {
       // The admin address may be reachable from some networks only: stop before sending anything rather than half-publish.
-      const ok = await fetch(`${API_BASE}/healthz`, { signal: AbortSignal.timeout(10000) }).then((r) => r.ok, () => false);
+      const ok = await fetch(`${API_BASE}/healthz`, { redirect: "error", signal: AbortSignal.timeout(10000) }).then((r) => r.ok, () => false);
       if (!ok) {
         console.error(`Port admin injoignable : ${API_BASE}/healthz (le serveur est-il joignable depuis ce PC ?). Rien n'a été publié.`);
         return 1;
@@ -123,9 +132,9 @@ async function main(argv, env) {
   }
 
   async function uploadDirect(localPath, remoteName) {
-    const res = await fetch(`${API_BASE}/v1/updates/${APP}/files/${encodeURIComponent(remoteName)}`, {
-      method: "PUT",
-      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/octet-stream" },
+    const res = await putWithToken(`${API_BASE}/v1/updates/${APP}/files/${encodeURIComponent(remoteName)}`, {
+      token: TOKEN,
+      contentType: "application/octet-stream",
       body: fs.readFileSync(localPath),
     });
     if (!res.ok) throw new Error(`Envoi refusé (${res.status}) : ${await res.text()}`);
@@ -133,7 +142,6 @@ async function main(argv, env) {
   }
 
   function uploadViaHost(localPath, remoteName) {
-    if (!UPLOAD_HOST || !UPLOAD_API) throw new Error("KAONA_UPLOAD_HOST et KAONA_UPLOAD_API_URL requis pour un envoi par le serveur (voir .env.example).");
     const remote = `/tmp/kaona-update-${process.pid}-${remoteName.replace(/[^A-Za-z0-9._-]/g, "_")}`;
     const scp = spawnSync("scp", ["-q", localPath, `${UPLOAD_HOST}:${remote}`], { stdio: "inherit" });
     if (scp.status !== 0) throw new Error(`scp vers ${UPLOAD_HOST} impossible`);
@@ -144,6 +152,17 @@ async function main(argv, env) {
     });
     if (put.status !== 0) throw new Error(`Envoi via l’hôte refusé : ${((put.stdout || "") + (put.stderr || "")).slice(0, 300)}`);
     return JSON.parse(put.stdout);
+  }
+
+  // Checked before the first upload, only when a file takes that route.
+  let UPLOAD_HOST = "";
+  let UPLOAD_API = "";
+  if (items.some((i) => uploadRoute(fs.statSync(i.localPath).size, target, env) === "host")) {
+    if (!env.KAONA_UPLOAD_HOST || !env.KAONA_UPLOAD_API_URL) {
+      throw new Error("KAONA_UPLOAD_HOST et KAONA_UPLOAD_API_URL requis pour un envoi par le serveur (voir .env.example).");
+    }
+    UPLOAD_HOST = parseUploadHost(env.KAONA_UPLOAD_HOST);
+    UPLOAD_API = parseUploadApiUrl(env.KAONA_UPLOAD_API_URL);
   }
 
   const entries = [];
@@ -166,9 +185,9 @@ async function main(argv, env) {
     console.log("[dry-run] manifeste :", JSON.stringify(manifest, null, 2));
     return 0;
   }
-  const res = await fetch(`${API_BASE}/v1/updates/${APP}/manifest`, {
-    method: "PUT",
-    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+  const res = await putWithToken(`${API_BASE}/v1/updates/${APP}/manifest`, {
+    token: TOKEN,
+    contentType: "application/json",
     body: JSON.stringify(manifest),
   });
   if (!res.ok) throw new Error(`Manifeste refusé (${res.status}) : ${await res.text()}`);

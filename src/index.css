@@ -26,13 +26,13 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   Kaona Wheel Design System — Monochrome + 1 Accent (--k-accent),
+   Kaolu Ring Design System — Monochrome + 1 Accent (--k-accent),
    Zero-Banding 10-Stop Cosine Living Cover + 128x128 TPDF Dither (--k-dither-url)
    8 Visual Themes: glass | amber | oled | violet | emerald | rose | cobalt | frost
    ═══════════════════════════════════════════════════════════════════════════ */
 
 /* Default theme: the suite's dark base, slightly tinted with the teal of the
-   Kaona Wheel logo (#2aa39c). The Studio window overrides it below (html.kaona-studio); its --k-bg
+   Kaolu Ring logo (#2aa39c). The Studio window overrides it below (html.kaona-studio); its --k-bg
    matches STUDIO_BACKGROUND in electron/window-options.cjs. */
 :root,
 html[data-theme="glass"] {
@@ -344,6 +344,40 @@ html .kselect.k-glass-select .kselect__btn {
   background-color: color-mix(in srgb, var(--k-accent) 55%, transparent);
 }
 
+/* Hub of the wheel: whole names on two or three lines, never a word cut for want of a few pixels. */
+.kw-hub-name,
+.kw-hub-note {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 106px;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.kw-hub-name {
+  -webkit-line-clamp: 3;
+  font-size: 12px;
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--k-fg);
+}
+.kw-hub-name.is-compact {
+  max-width: 82px;
+  font-size: 11px;
+}
+.kw-hub-name.is-preview {
+  max-width: 82px;
+  font-size: 11px;
+}
+.kw-hub-note {
+  -webkit-line-clamp: 2;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--k-dim);
+}
+
 /* Keyboard shortcuts are written in the app font (Tailwind sets kbd to monospace). */
 kbd {
   font-family: var(--k-font);
@@ -458,7 +492,7 @@ kbd {
 }
 
 
-/* Unified Kaona Brand Wordmark */
+/* Unified Kaolu Brand Wordmark */
 .kaona-brand-wordmark {
   font-family: var(--k-font);
   font-weight: 800;
@@ -527,10 +561,10 @@ kbd {
   font-weight: 500;
 }
 .k-sounds .ksons__desc {
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
-/* ─── Kaona Kit 1.0.0 Gestures for Kaona Wheel (s2·d1, s13·w1, s7·d4) ─── */
+/* ─── Kaona Kit 1.0.0 Gestures for Kaolu Ring (s2·d1, s13·w1, s7·d4) ─── */
 
 /* s2·d1: Wheel born under pointer — 0 ms guard: visible immediately at opacity 1, fast scale bloom */
 @keyframes k-wheel-bloom {

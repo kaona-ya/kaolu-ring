@@ -4,7 +4,8 @@
 // needs it off, and every allow-list built from these values then refuses everything.
 //
 // Sources, the first one set wins for each value:
-//   1. the environment of the process (KAONA_API_URL, KAONA_OS_URL, KAONA_ID_APPROVE_PAGE);
+//   1. in development only, the environment of the process (KAONA_API_URL, KAONA_OS_URL,
+//      KAONA_ID_APPROVE_PAGE); a packaged app never reads it;
 //   2. electron/services.local.json, a file ignored by git that ships inside the app package.
 // See .env.example for the meaning of each value.
 
@@ -41,8 +42,23 @@ function readLocalFile(file) {
   }
 }
 
+/** True inside the packaged app; false in development and under plain Node.js (tests, scripts). */
+function isPackagedApp({ versions = process.versions, loadElectron = () => require("electron") } = {}) {
+  if (!versions.electron) return false;
+  try {
+    return loadElectron().app.isPackaged !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** The environment the addresses may be read from: empty in the packaged app. */
+function servicesEnv({ packaged = isPackagedApp(), env = process.env } = {}) {
+  return packaged ? {} : env;
+}
+
 /** @param {{ env?: object, file?: string }} [opts] */
-function resolveServices({ env = process.env, file = LOCAL_FILE } = {}) {
+function resolveServices({ env = servicesEnv(), file = LOCAL_FILE } = {}) {
   const local = readLocalFile(file);
   const pick = (key) => {
     const fromEnv = env && env[ENV_NAMES[key]];
@@ -91,6 +107,8 @@ module.exports = {
   ENV_NAMES,
   UPDATE_FILES_PATH,
   httpsOrigin,
+  isPackagedApp,
+  servicesEnv,
   resolveServices,
   getServices,
   setServices,

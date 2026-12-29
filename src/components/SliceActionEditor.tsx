@@ -16,7 +16,9 @@ import type {
 import { wheelBridge } from "../bridge/wheelBridge";
 import { ICON_NAMES, KaonaIcon } from "../core/icons";
 import { trText } from "../core/i18n";
+import { pushPastAfter } from "../core/sliceEdits";
 import { tp } from "../core/i18nPanels";
+import { ST, fmt, labelled } from "../core/i18nStudio";
 import { useKaonaCascade } from "../core/useKaonaKit";
 import { HighlightText } from "./HighlightText";
 import {
@@ -27,6 +29,7 @@ import {
   type CatalogActionItem,
 } from "../core/actionCatalog";
 import { localizeCatalogCategory, localizeCatalogItem } from "../core/actionCatalogI18n";
+import { SUITE_NAME } from "../core/suiteNames";
 
 interface SliceActionEditorProps {
   slice: WheelSlice;
@@ -208,7 +211,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
       icon: item.icon,
       customIconUrl: undefined,
       action: item.action,
-      pushPast: item.presetPushPast !== undefined ? item.presetPushPast : slice.pushPast,
+      pushPast: pushPastAfter(slice, item),
     });
     if (searchQuery) setSearchQuery("");
   };
@@ -378,7 +381,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                 Auto
               </span>
             </div>
-            <div className="text-xs text-[var(--k-dim)] truncate">
+            <div className="text-xs text-[var(--k-dim)] line-clamp-2 break-words">
               {trText(effLocale, slice.subtitle) || tp(effLocale, "editor.sliceHeader")}
             </div>
           </div>
@@ -399,7 +402,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
           <button
             type="button"
             onClick={() => setCustomizeOpen((v) => !v)}
-            className={`px-2.5 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 cursor-pointer transition ${
+            className={`px-2.5 rounded-[9px] border text-xs flex items-center gap-1.5 cursor-pointer transition h-8 ${
               customizeOpen
                 ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                 : "bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
@@ -427,13 +430,13 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
         <div className="p-3 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)] space-y-3">
           <div className="grid grid-cols-1 @md:grid-cols-12 gap-2.5">
             <div className="@md:col-span-4">
-              <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
+              <label className="block text-[11px] text-[var(--k-dim)] mb-1">
                 {tp(effLocale, "editor.chooseIcon")}
               </label>
               <button
                 type="button"
                 onClick={() => setShowIconPicker((v) => !v)}
-                className="w-full h-9 px-3 rounded-lg bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line)] flex items-center justify-between text-xs cursor-pointer"
+                className="w-full px-3 rounded-[9px] bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line)] flex items-center justify-between text-xs cursor-pointer h-8"
               >
                 <div className="flex items-center gap-2 truncate">
                   <KaonaIcon name={slice.icon} size={15} className="text-[var(--k-accent)]" />
@@ -443,25 +446,27 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
               </button>
             </div>
             <div className="@md:col-span-4">
-              <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
+              <label className="block text-[11px] text-[var(--k-dim)] mb-1">
                 {tp(effLocale, "editor.tileLabel")}
               </label>
               <input
                 type="text"
+                aria-label={tp(effLocale, "editor.tileLabel")}
                 value={slice.label}
                 onChange={(e) => onChange({ ...slice, label: e.target.value })}
-                className="w-full h-9 px-3 rounded-lg bg-[var(--k-bg)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none focus:border-[var(--k-accent)]"
+                className="w-full px-3 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none focus:border-[var(--k-accent)] h-8"
               />
             </div>
             <div className="@md:col-span-4">
-              <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
+              <label className="block text-[11px] text-[var(--k-dim)] mb-1">
                 {tp(effLocale, "editor.tileSubtitle")}
               </label>
               <input
                 type="text"
+                aria-label={tp(effLocale, "editor.tileSubtitle")}
                 value={slice.subtitle || ""}
                 onChange={(e) => onChange({ ...slice, subtitle: e.target.value })}
-                className="w-full h-9 px-3 rounded-lg bg-[var(--k-bg)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none focus:border-[var(--k-accent)]"
+                className="w-full px-3 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none focus:border-[var(--k-accent)] h-8"
               />
             </div>
           </div>
@@ -473,7 +478,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                 value={iconFilter}
                 onChange={(e) => setIconFilter(e.target.value)}
                 placeholder="Bluetooth, Layers, Mic, Camera, FolderOpen..."
-                className="w-full px-2.5 py-1.5 rounded bg-[var(--k-panel)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none"
+                className="w-full px-2.5 rounded-[9px] bg-[var(--k-panel)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none h-8"
               />
               <div className="grid grid-cols-6 @md:grid-cols-10 gap-1 max-h-36 overflow-y-auto">
                 {filteredIcons.map((ic) => (
@@ -510,7 +515,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={tp(effLocale, "editor.searchCatalog")}
-          className="w-full h-10 pl-9 pr-9 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line-strong)] text-xs text-[var(--k-fg)] placeholder:text-[var(--k-dim)] focus:outline-none focus:border-[var(--k-accent)]"
+          className={`w-full pl-9 ${searchQuery ? "pr-9" : "pr-3"} rounded-xl bg-[var(--k-panel)] border border-[var(--k-line-strong)] text-xs text-[var(--k-fg)] placeholder:text-[var(--k-dim)] focus:outline-none focus:border-[var(--k-accent)] h-[38px]`}
         />
         {searchQuery && (
           <button
@@ -527,16 +532,13 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
       {globalSearchResults ? (
         <div className="p-3 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)] space-y-3 max-h-80 overflow-y-auto">
           <div className="flex items-center justify-between text-[11px] text-[var(--k-dim)]">
-            <span>
-              {globalSearchResults.total} résultat(s) pour «{" "}
-              <strong className="text-[var(--k-fg)]">{searchQuery}</strong> »
-            </span>
-            <span>Clic = assignation auto icône + titre</span>
+            <span>{fmt(ST(effLocale, "ed.results"), globalSearchResults.total, searchQuery)}</span>
+            <span>{ST(effLocale, "ed.resultsHint")}</span>
           </div>
 
           {globalSearchResults.total === 0 && (
             <div className="py-6 text-center text-xs text-[var(--k-dim)]">
-              Aucune action trouvée. Essayez un autre mot-clé (ex. « bluetooth », « bureau », « micro », « split ») ou créez un raccourci dans « Clavier & Macros ».
+              {fmt(ST(effLocale, "ed.noResult"), localizeCatalogCategory(effLocale, ACTION_CATEGORIES[ACTION_CATEGORIES.length - 1]).shortLabel)}
             </div>
           )}
 
@@ -566,11 +568,11 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                           text={localizeCatalogItem(effLocale, item).label}
                           query={searchQuery}
                         />
-                        <span className="text-[9.5px] font-mono text-[var(--k-dim)] shrink-0">
+                        <span className="text-[11px] font-mono text-[var(--k-dim)] shrink-0">
                           {localizeCatalogItem(effLocale, item).subtitle}
                         </span>
                       </div>
-                      <p className="text-[10.5px] text-[var(--k-dim)] line-clamp-1 mt-0.5">
+                      <p className="text-[11px] text-[var(--k-dim)] line-clamp-1 mt-0.5">
                         {localizeCatalogItem(effLocale, item).description}
                       </p>
                     </div>
@@ -582,8 +584,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
 
           {globalSearchResults.audioHits.length > 0 && (
             <div className="space-y-1.5 pt-1 border-t border-[var(--k-line)]">
-              <div className="text-[10.5px] font-medium text-[var(--k-dim)]">
-                Périphériques Audio & Microphones détectés
+              <div className="text-[11px] font-medium text-[var(--k-dim)]">
+                {ST(effLocale, "ed.audioFound")}
               </div>
               <div className="grid grid-cols-1 @md:grid-cols-2 gap-1.5">
                 {globalSearchResults.audioHits.map((dev) => (
@@ -623,8 +625,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
 
           {globalSearchResults.bluetoothHits.length > 0 && (
             <div className="space-y-1.5 pt-1 border-t border-[var(--k-line)]">
-              <div className="text-[10.5px] font-medium text-[var(--k-dim)]">
-                Appareils Bluetooth détectés (connexion directe sans passer par Windows)
+              <div className="text-[11px] font-medium text-[var(--k-dim)]">
+                {ST(effLocale, "ed.btFound")}
               </div>
               <div className="grid grid-cols-1 @md:grid-cols-2 gap-1.5">
                 {globalSearchResults.bluetoothHits.map((dev) => (
@@ -665,8 +667,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
 
           {globalSearchResults.appHits.length > 0 && (
             <div className="space-y-1.5 pt-1 border-t border-[var(--k-line)]">
-              <div className="text-[10.5px] font-medium text-[var(--k-dim)]">
-                Applications installées sur votre système
+              <div className="text-[11px] font-medium text-[var(--k-dim)]">
+                {ST(effLocale, "ed.appsFound")}
               </div>
               <div className="grid grid-cols-1 @md:grid-cols-2 gap-1.5">
                 {globalSearchResults.appHits.map((app) => (
@@ -707,7 +709,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
 
           {globalSearchResults.macroHits.length > 0 && (
             <div className="space-y-1.5 pt-1 border-t border-[var(--k-line)]">
-              <div className="text-[10.5px] font-medium text-[var(--k-dim)]">Macros</div>
+              <div className="text-[11px] font-medium text-[var(--k-dim)]">Macros</div>
               <div className="grid grid-cols-1 @md:grid-cols-2 gap-1.5">
                 {globalSearchResults.macroHits.map((m) => (
                   <button
@@ -716,14 +718,14 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                     onClick={() => {
                       applyDirectAction(
                         { type: "macro", macroId: m.id },
-                        { label: m.name.slice(0, 18), subtitle: "Macro Studio", icon: "Zap" }
+                        { label: trText(effLocale, m.name).slice(0, 18), subtitle: "Macro Studio", icon: "Zap" }
                       );
                       setSearchQuery("");
                     }}
                     className="flex items-center gap-2.5 p-2 rounded-xl bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line)] text-left cursor-pointer"
                   >
                     <KaonaIcon name="Zap" size={14} className="text-[var(--k-accent)] shrink-0" />
-                    <span className="text-xs text-[var(--k-fg)] truncate">{m.name}</span>
+                    <span className="text-xs text-[var(--k-fg)] truncate">{trText(effLocale, m.name)}</span>
                   </button>
                 ))}
               </div>
@@ -747,7 +749,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                   type="button"
                   onClick={() => setActiveCategory(cat.id)}
                   title={cat.id === "sub_wheel" ? tp(effLocale, "folder.subtitle") : localizeCatalogCategory(effLocale, cat).description}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border shrink-0 whitespace-nowrap cursor-pointer transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 rounded-[9px] border shrink-0 whitespace-nowrap cursor-pointer transition h-8 ${
                     active
                       ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                       : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
@@ -783,7 +785,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                       : ""}
                 </span>
               </div>
-              <span className="text-[10.5px] text-[var(--k-dim)] leading-snug">
+              <span className="text-[11px] text-[var(--k-dim)] leading-snug">
                 {activeCategory === "sub_wheel"
                   ? tp(effLocale, "folder.subtitle")
                   : activeCategoryMeta
@@ -929,7 +931,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                                   action: { type: "sub_wheel", slices: nextSlices },
                                 });
                               }}
-                              className="text-[var(--k-dim)] hover:text-[var(--k-danger)] cursor-pointer shrink-0"
+                              className="text-[var(--k-dim)] hover:text-[var(--k-danger)] cursor-pointer shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-md"
                             >
                               <KaonaIcon name="X" size={11} />
                             </button>
@@ -965,11 +967,15 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                           <span className="text-xs font-semibold text-[var(--k-fg)] leading-snug">
                             {localizeCatalogItem(effLocale, item).label}
                           </span>
-                          <span className="text-[9.5px] font-mono text-[var(--k-dim)] leading-snug">
+                          <span className="text-[11px] font-mono text-[var(--k-dim)] leading-snug">
                             {localizeCatalogItem(effLocale, item).subtitle}
                           </span>
                         </div>
-                        <p className="text-[10.5px] text-[var(--k-dim)] leading-snug line-clamp-2">
+                        {/* The selected action shows its whole description; the others show two lines. */}
+                        <p
+                          className={`text-[11px] text-[var(--k-dim)] leading-snug ${selected ? "" : "line-clamp-2"}`}
+                          title={selected ? undefined : localizeCatalogItem(effLocale, item).description}
+                        >
                           {localizeCatalogItem(effLocale, item).description}
                         </p>
                       </div>
@@ -984,7 +990,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
               (audioDevices.outputs.length > 0 || audioDevices.inputs.length > 0) && (
                 <div className="pt-2 border-t border-[var(--k-line)] space-y-1.5">
                   <div className="text-[11px] font-medium text-[var(--k-muted)]">
-                    Ou assigner un périphérique audio / micro précis de votre PC :
+                    {ST(effLocale, "ed.audioPick")}
                   </div>
                   <div className="grid grid-cols-1 @md:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
                     {[...audioDevices.outputs, ...audioDevices.inputs].map((dev) => (
@@ -1007,7 +1013,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                             }
                           )
                         }
-                        className={`flex items-center justify-between px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
+                        className={`flex items-center justify-between px-2.5 rounded-[9px] border text-xs cursor-pointer h-8 ${
                           slice.action.type === "audio_device" &&
                           slice.action.operation === "set_device" &&
                           slice.action.deviceId === dev.id
@@ -1026,8 +1032,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                             <span className="truncate">{dev.name}</span>
                           </span>
                         </div>
-                        <span className="text-[9.5px] font-mono opacity-70 ml-2 shrink-0">
-                          {dev.flow === "capture" ? "MICRO" : "SORTIE"}
+                        <span className="text-[11px] font-mono opacity-70 ml-2 shrink-0">
+                          {dev.flow === "capture" ? ST(effLocale, "ui.mic") : ST(effLocale, "ui.output")}
                         </span>
                       </button>
                     ))}
@@ -1043,27 +1049,27 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-medium text-[var(--k-muted)] flex items-center gap-1.5">
                       <KaonaIcon name="Bluetooth" size={12} className="text-[var(--k-info)]" />
-                      Appareils Bluetooth appairés (connexion directe 1 geste) :
+                      {ST(effLocale, "ed.btPaired")}
                     </span>
                     <button
                       type="button"
                       onClick={loadBluetooth}
                       disabled={refreshingBluetooth}
-                      className="text-[10.5px] text-[var(--k-dim)] hover:text-[var(--k-fg)] flex items-center gap-1 cursor-pointer"
+                      className="text-[11px] text-[var(--k-dim)] hover:text-[var(--k-fg)] flex items-center gap-1 cursor-pointer h-6"
                     >
                       <KaonaIcon
                         name="RefreshCw"
                         size={10}
                         className={refreshingBluetooth ? "animate-spin" : ""}
                       />
-                      <span>Actualiser</span>
+                      <span>{ST(effLocale, "ui.refresh")}</span>
                     </button>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
                     {bluetoothDevices.length === 0 && (
                       <span className="text-[11px] text-[var(--k-dim)] italic">
-                        Aucun appareil Bluetooth appairé détecté.
+                        {ST(effLocale, "ed.btNone")}
                       </span>
                     )}
 
@@ -1088,7 +1094,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                             }
                           )
                         }
-                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                        className={`flex items-center gap-1.5 px-2.5 rounded-[9px] border text-xs cursor-pointer h-8 ${
                           slice.action.type === "bluetooth_device" &&
                           (slice.action.deviceId === dev.id || slice.action.deviceName === dev.name)
                             ? "k-btn-accent"
@@ -1117,7 +1123,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                   <div className="p-2.5 rounded-lg bg-[var(--k-panel)] border border-[var(--k-line)] space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-medium text-[var(--k-fg)]">
-                        Nom ou identifiant de l'appareil Bluetooth ciblé :
+                        {ST(effLocale, "ed.btName")}
                       </span>
                       <button
                         type="button"
@@ -1129,9 +1135,9 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                               slice.action.type === "bluetooth_device" ? slice.action.setAsOutput !== false : true,
                           })
                         }
-                        className="px-2 py-0.5 rounded text-[10.5px] bg-[var(--k-panel-2)] hover:bg-[var(--k-accent)] hover:text-black text-[var(--k-fg)] transition cursor-pointer"
+                        className="px-2 rounded-[9px] text-[11px] bg-[var(--k-panel-2)] hover:bg-[var(--k-accent)] hover:text-black text-[var(--k-fg)] transition cursor-pointer h-8 inline-flex items-center justify-center"
                       >
-                        Tester la connexion
+                        {ST(effLocale, "ed.btTest")}
                       </button>
                     </div>
                     <input
@@ -1151,7 +1157,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                           },
                         });
                       }}
-                      placeholder="Ex: Casque Bluetooth, Enceinte..."
+                      placeholder={ST(effLocale, "ed.btExample")}
                       className="w-full h-8 px-3 rounded-lg bg-[var(--k-bg)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none"
                     />
                     <label className="flex items-start gap-2 text-[11px] text-[var(--k-fg)] cursor-pointer select-none">
@@ -1168,11 +1174,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                         }}
                       />
                       <span>
-                        Utiliser comme sortie audio une fois connecté
-                        <span className="block text-[10.5px] text-[var(--k-dim)]">
-                          Un seul geste : connexion du casque, puis bascule du son dessus (sortie stéréo, pas
-                          « mains libres »).
-                        </span>
+                        {ST(effLocale, "ed.btOutput")}
+                
                       </span>
                     </label>
                   </div>
@@ -1184,7 +1187,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-[var(--k-fg)] flex items-center gap-1.5">
                         <KaonaIcon name="Gauge" size={13} className="text-[var(--k-accent)]" />
-                        Configuration Action Sensibilité Souris (DPI)
+                        {ST(effLocale, "ed.speedTitle")}
                       </span>
                       <button
                         type="button"
@@ -1203,17 +1206,17 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                             wheelBridge.cycleMouseDpiPreset();
                           }
                         }}
-                        className="px-2.5 py-1 rounded text-[11px] bg-[var(--k-panel-2)] hover:bg-[var(--k-accent)] hover:text-black text-[var(--k-fg)] transition cursor-pointer"
+                        className="px-2.5 rounded-[9px] text-[11px] bg-[var(--k-panel-2)] hover:bg-[var(--k-accent)] hover:text-black text-[var(--k-fg)] transition cursor-pointer h-8 inline-flex items-center justify-center"
                       >
-                        Tester ce DPI maintenant
+                        {ST(effLocale, "ui.try")}
                       </button>
                     </div>
 
                     <div className="grid grid-cols-3 gap-1.5">
                       {[
-                        { op: "set_custom" as const, label: "DPI Précis", desc: "Valeur directe" },
-                        { op: "set_preset" as const, label: "Profil prédéfini", desc: "Mon DPI / Invité" },
-                        { op: "cycle" as const, label: "Cycler les profils", desc: "Rotation N modes" },
+                        { op: "set_custom" as const, label: ST(effLocale, "ed.speedExact"), desc: "800 – 4000" },
+                        { op: "set_preset" as const, label: ST(effLocale, "ed.speedSaved"), desc: "" },
+                        { op: "cycle" as const, label: ST(effLocale, "ed.speedNext"), desc: "" },
                       ].map((m) => (
                         <button
                           key={m.op}
@@ -1249,8 +1252,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                               : "bg-[var(--k-bg)] border-[var(--k-line)] text-[var(--k-muted)] hover:bg-[var(--k-panel-2)]"
                           }`}
                         >
-                          <div className="text-[11.5px] font-semibold">{m.label}</div>
-                          <div className="text-[10px] text-[var(--k-dim)]">{m.desc}</div>
+                          <div className="text-xs font-semibold">{m.label}</div>
+                          {m.desc && <div className="text-[11px] text-[var(--k-dim)]">{m.desc}</div>}
                         </button>
                       ))}
                     </div>
@@ -1258,8 +1261,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                     {slice.action.type === "mouse_dpi" && slice.action.operation === "set_custom" && (
                       <div className="space-y-2 pt-1">
                         <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-[var(--k-dim)] shrink-0">Valeur DPI :</span>
-                          <input
+                                                    <input
                             type="range"
                             min={400}
                             max={6400}
@@ -1301,15 +1303,14 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                                 },
                               });
                             }}
-                            className="w-20 px-2 py-1 rounded bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] text-right"
+                            className="w-20 px-2 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] text-right h-8"
                           />
                           <span className="text-xs font-mono text-[var(--k-fg)]">DPI</span>
                         </div>
 
                         {/* Quick DPI values presets pills */}
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] text-[var(--k-dim)]">Préréglages :</span>
-                          {[800, 1200, 1500, 2000, 2400, 3000, 4000].map((val) => (
+                                                    {[800, 1200, 1500, 2000, 2400, 3000, 4000].map((val) => (
                             <button
                               key={val}
                               type="button"
@@ -1326,7 +1327,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                                   },
                                 });
                               }}
-                              className={`px-2 py-0.5 rounded text-[10.5px] font-mono cursor-pointer ${
+                              className={`px-2 rounded-[9px] text-[11px] font-mono cursor-pointer h-8 inline-flex items-center justify-center ${
                                 (slice.action as any).customDpi === val
                                   ? "bg-[var(--k-accent)] text-black font-semibold"
                                   : "bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line)] text-[var(--k-dim)]"
@@ -1341,12 +1342,11 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
 
                     {slice.action.type === "mouse_dpi" && slice.action.operation === "set_preset" && (
                       <div className="space-y-1.5 pt-1">
-                        <span className="text-[11px] text-[var(--k-dim)]">Profil cible :</span>
-                        <div className="flex flex-wrap gap-1.5">
+                                                <div className="flex flex-wrap gap-1.5">
                           {[
-                            { id: "dpi_personal", label: "Mon DPI Personnel", val: "1200 DPI" },
+                            { id: "dpi_personal", label: "Mon DPI Perso", val: "1200 DPI" },
                             { id: "dpi_guest_fast", label: "DPI Invité Rapide", val: "2800 DPI" },
-                            { id: "dpi_precision", label: "DPI Précision Retouche", val: "800 DPI" },
+                            { id: "dpi_precision", label: "DPI Précision", val: "800 DPI" },
                             { id: "dpi_turbo", label: "DPI Ultra Fast", val: "4800 DPI" },
                           ].map((p) => (
                             <button
@@ -1364,14 +1364,14 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                                   },
                                 });
                               }}
-                              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                              className={`flex items-center gap-1.5 px-2.5 rounded-[9px] border text-xs cursor-pointer h-8 ${
                                 slice.action.type === "mouse_dpi" && slice.action.presetId === p.id
                                   ? "k-btn-accent"
                                   : "bg-[var(--k-bg)] border-[var(--k-line)] text-[var(--k-muted)] hover:bg-[var(--k-panel-2)]"
                               }`}
                             >
-                              <span className="font-medium">{p.label}</span>
-                              <span className="text-[10px] font-mono opacity-70">{p.val}</span>
+                              <span className="font-medium">{trText(effLocale, p.label)}</span>
+                              <span className="text-[11px] font-mono opacity-70">{p.val}</span>
                             </button>
                           ))}
                         </div>
@@ -1387,23 +1387,23 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
               <div className="pt-2.5 border-t border-[var(--k-line)] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-[var(--k-muted)]">
-                    Lancer un logiciel installé, dossier, fichier, URL ou commande :
+                    {ST(effLocale, "ed.target")}
                   </span>
                   <div className="flex items-center gap-1">
                     {(
                       [
-                        { id: "app", label: "Logiciel", icon: "AppWindow" },
-                        { id: "folder", label: "Dossier", icon: "FolderOpen" },
-                        { id: "file", label: "Fichier", icon: "FileText" },
-                        { id: "url", label: "URL Web", icon: "Globe" },
-                        { id: "cli", label: "Script CLI", icon: "TerminalSquare" },
+                        { id: "app", label: ST(effLocale, "ed.kindApp"), icon: "AppWindow" },
+                        { id: "folder", label: ST(effLocale, "ed.kindFolder"), icon: "FolderOpen" },
+                        { id: "file", label: ST(effLocale, "ed.kindFile"), icon: "FileText" },
+                        { id: "url", label: ST(effLocale, "ed.kindUrl"), icon: "Globe" },
+                        { id: "cli", label: ST(effLocale, "ed.kindCmd"), icon: "TerminalSquare" },
                       ] as const
                     ).map((tk) => (
                       <button
                         key={tk.id}
                         type="button"
                         onClick={() => setCustomTargetKind(tk.id)}
-                        className={`px-2 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer ${
+                        className={`px-2 rounded-[9px] text-[11px] flex items-center gap-1 cursor-pointer h-8 ${
                           customTargetKind === tk.id
                             ? "k-btn-accent"
                             : "bg-[var(--k-bg)] border border-[var(--k-line)] text-[var(--k-muted)]"
@@ -1453,7 +1453,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                               }
                             )
                           }
-                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs cursor-pointer ${
+                          className={`flex items-center gap-2 px-2.5 rounded-[9px] border text-left text-xs cursor-pointer h-8 ${
                             slice.action.type === "open_target" && slice.action.target === a.targetPath
                               ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                               : "bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
@@ -1488,7 +1488,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                           ? "npm run dev"
                           : "/path/to/target"
                       }
-                      className="flex-1 h-9 px-3 rounded-lg bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] focus:outline-none"
+                      className="flex-1 px-3 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] focus:outline-none h-8"
                     />
                     {(customTargetKind === "folder" || customTargetKind === "file") && (
                       <button
@@ -1515,8 +1515,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
 
                 {kaonaApps.length > 0 && (
                   <div className="pt-2 border-t border-[var(--k-line)]">
-                    <div className="text-[10.5px] text-[var(--k-dim)] mb-1.5">
-                      {tp(effLocale, "editor.catKaona")} :
+                    <div className="text-[11px] text-[var(--k-dim)] mb-1.5">
+                      {labelled(effLocale, tp(effLocale, "editor.catKaona"))}
                     </div>
                     <div className="grid grid-cols-2 @md:grid-cols-4 gap-1.5">
                       {kaonaApps.map((ka) => (
@@ -1528,12 +1528,12 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                               { type: "kaona_bridge", appId: ka.id },
                               {
                                 label: ka.name,
-                                subtitle: ka.installed ? tp(effLocale, "editor.catApps") : "Kaona Web OS",
+                                subtitle: ka.installed ? tp(effLocale, "editor.catApps") : SUITE_NAME,
                                 icon: "Sparkles",
                               }
                             )
                           }
-                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                          className={`flex items-center gap-2 px-2.5 rounded-[9px] border text-xs cursor-pointer h-8 ${
                             slice.action.type === "kaona_bridge" && slice.action.appId === ka.id
                               ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                               : "bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
@@ -1557,13 +1557,13 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
               <div className="pt-2.5 border-t border-[var(--k-line)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs text-[var(--k-muted)]">
-                    {tp(effLocale, "editor.catShortcut")} :
+                    {labelled(effLocale, tp(effLocale, "editor.catShortcut"))}
                   </div>
                   <button
                     type="button"
                     onKeyDown={handleKeyRecordDown}
                     onClick={() => setRecordingChord((v) => !v)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                    className={`px-3 rounded-[9px] text-xs font-medium flex items-center gap-1.5 cursor-pointer h-8 ${
                       recordingChord
                         ? "bg-amber-500/20 border border-amber-400 text-[var(--k-warn)]"
                         : "k-btn-accent"
@@ -1583,7 +1583,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                 {macros.length > 0 && (
                   <div className="space-y-1.5">
                     <div className="text-[11px] text-[var(--k-dim)]">
-                      {tp(effLocale, "editor.catMacro")} :
+                      {labelled(effLocale, tp(effLocale, "editor.catMacro"))}
                     </div>
                     <div className="grid grid-cols-1 @md:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
                       {macros.map((m) => (
@@ -1594,20 +1594,20 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                             applyDirectAction(
                               { type: "macro", macroId: m.id },
                               {
-                                label: m.name.replace(/^(Smart Action|Logi)\s*·\s*/i, "").slice(0, 18),
+                                label: trText(effLocale, m.name).replace(/^(Smart Action|Logi)\s*·\s*/i, "").slice(0, 18),
                                 subtitle: `${m.steps.length} steps`,
                                 icon: "Zap",
                               }
                             )
                           }
-                          className={`flex items-center justify-between px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
+                          className={`flex items-center justify-between px-2.5 rounded-[9px] border text-xs cursor-pointer h-8 ${
                             slice.action.type === "macro" && slice.action.macroId === m.id
                               ? "k-btn-accent"
                               : "bg-[var(--k-bg)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
                           }`}
                         >
-                          <span className="truncate font-medium">{m.name}</span>
-                          <span className="text-[10px] font-mono opacity-75 ml-2 shrink-0">
+                          <span className="truncate font-medium">{trText(effLocale, m.name)}</span>
+                          <span className="text-[11px] font-mono opacity-75 ml-2 shrink-0">
                             {m.steps.length}
                           </span>
                         </button>
@@ -1618,7 +1618,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
 
                 <div className="space-y-1">
                   <label className="block text-[11px] text-[var(--k-dim)]">
-                    {tp(effLocale, "editor.catText")} (`&#123;clipboard&#125;`, `&#123;date&#125;`, `&#123;enter&#125;`) :
+                    {tp(effLocale, "editor.catText")} (&#123;clipboard&#125;, &#123;date&#125;, &#123;enter&#125;)
                   </label>
                   <textarea
                     rows={2}
@@ -1652,23 +1652,23 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
         <div className="grid grid-cols-2 @md:grid-cols-4 gap-2">
           {(
             [
-              { id: "none", label: tp(effLocale, "editor.pushNone"), sub: "—", icon: "X" },
+              { id: "none", label: tp(effLocale, "editor.pushNone"), sub: "", icon: "X" },
               {
                 id: "dynamic_sub_fan",
                 label: tp(effLocale, "editor.pushDynamic"),
-                sub: "Apps / Audio / BT",
+                sub: ST(effLocale, "ed.fanLive"),
                 icon: "Layers",
               },
               {
                 id: "sub_fan",
                 label: tp(effLocale, "editor.pushSubFan"),
-                sub: "Custom (max 8)",
+                sub: ST(effLocale, "ed.fanOwn"),
                 icon: "LayoutGrid",
               },
               {
                 id: "arc_slider",
                 label: tp(effLocale, "editor.pushArcSlider"),
-                sub: "Vol / Lum / Jog",
+                sub: ST(effLocale, "ed.fanSlider"),
                 icon: "Sliders",
               },
             ] as const
@@ -1736,9 +1736,9 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                     size={14}
                     className={active ? "text-[var(--k-accent)]" : "text-[var(--k-muted)]"}
                   />
-                  <span className="text-xs font-semibold truncate">{pm.label}</span>
+                  <span className="text-xs font-semibold leading-snug min-w-0">{pm.label}</span>
                 </div>
-                <div className="text-[10px] text-[var(--k-dim)] mt-0.5 truncate">{pm.sub}</div>
+                {pm.sub && <div className="text-[11px] text-[var(--k-dim)] mt-0.5 leading-snug">{pm.sub}</div>}
               </button>
             );
           })}
@@ -1752,40 +1752,46 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                 {
                   id: "open_windows",
                   label: "Applications Ouvertes en Éventail",
-                  sub: "Icônes réelles de vos fenêtres Windows actives",
+                  name: ST(effLocale, "fan.windows"),
+                  sub: ST(effLocale, "fan.windowsSub"),
                   icon: "AppWindow",
                 },
                 {
                   id: "audio_outputs",
                   label: "Bluetooth & Sorties Audio",
-                  sub: "Win+K Bluetooth + Casque / Enceintes / TV",
+                  name: ST(effLocale, "fan.outputs"),
+                  sub: ST(effLocale, "fan.outputsSub"),
                   icon: "Bluetooth",
                 },
                 {
                   id: "audio_inputs",
                   label: "Microphones d’Entrée + Mute",
-                  sub: "Bascule instantanée entre vos micros actifs",
+                  name: ST(effLocale, "fan.mics"),
+                  sub: ST(effLocale, "fan.micsSub"),
                   icon: "Mic",
                 },
                 {
                   id: "recent_captures",
                   label: "Dernières Captures & Fichiers",
-                  sub: "Les 6 dernières captures Kaona / Bureau",
+                  name: ST(effLocale, "fan.captures"),
+                  sub: ST(effLocale, "fan.last6"),
                   icon: "Camera",
                 },
                 {
                   id: "recent_downloads",
                   label: "Derniers Téléchargements",
-                  sub: "Pile temps réel des 6 derniers fichiers téléchargés",
+                  name: ST(effLocale, "fan.downloads"),
+                  sub: ST(effLocale, "fan.last6"),
                   icon: "Download",
                 },
                 {
                   id: "audio_sessions",
                   label: "Mixeur Audio par Application",
-                  sub: "Contrôle direct des applications qui émettent du son",
+                  name: ST(effLocale, "fan.mixer"),
+                  sub: ST(effLocale, "fan.mixerSub"),
                   icon: "Volume1",
                 },
-              ] as Array<{ id: DynamicSubFanKind; label: string; sub: string; icon: string }>
+              ] as Array<{ id: DynamicSubFanKind; label: string; name: string; sub: string; icon: string }>
             ).map((dk) => (
               <button
                 key={dk.id}
@@ -1804,8 +1810,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
               >
                 <KaonaIcon name={dk.icon} size={15} className="text-[var(--k-accent)] shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="text-xs font-medium truncate">{dk.label}</div>
-                  <div className="text-[10px] text-[var(--k-dim)] truncate">{dk.sub}</div>
+                  <div className="text-xs font-medium leading-snug">{dk.name}</div>
+                  <div className="text-[11px] text-[var(--k-dim)] leading-snug">{dk.sub}</div>
                 </div>
               </button>
             ))}
@@ -1817,14 +1823,14 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
           <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)]">
             {(
               [
-                { id: "volume", label: "Volume Système", icon: "Volume2" },
-                { id: "app_volume", label: "Volume App Active", icon: "Volume1" },
-                { id: "brightness", label: "Luminosité Écran", icon: "Sun" },
-                { id: "media_scrub", label: "Pistes Média", icon: "SkipForward" },
-                { id: "jog_timeline", label: "Jog Timeline (Resolve/PR)", icon: "Film" },
-                { id: "jog_brush", label: "Taille Pinceau (Adobe)", icon: "Wand2" },
-                { id: "jog_zoom", label: "Zoom (+ / −)", icon: "ZoomIn" },
-              ] as Array<{ id: ArcSliderKind; label: string; icon: string }>
+                { id: "volume", label: "Volume Système", name: ST(effLocale, "sl.volume"), icon: "Volume2" },
+                { id: "app_volume", label: "Volume App Active", name: ST(effLocale, "sl.app"), icon: "Volume1" },
+                { id: "brightness", label: "Luminosité Écran", name: ST(effLocale, "sl.bright"), icon: "Sun" },
+                { id: "media_scrub", label: "Pistes Média", name: ST(effLocale, "sl.track"), icon: "SkipForward" },
+                { id: "jog_timeline", label: "Jog Timeline (Resolve/PR)", name: ST(effLocale, "sl.timeline"), icon: "Film" },
+                { id: "jog_brush", label: "Taille Pinceau (Adobe)", name: ST(effLocale, "sl.brush"), icon: "Wand2" },
+                { id: "jog_zoom", label: "Zoom (+ / −)", name: ST(effLocale, "sl.zoom"), icon: "ZoomIn" },
+              ] as Array<{ id: ArcSliderKind; label: string; name: string; icon: string }>
             ).map((sk) => (
               <button
                 key={sk.id}
@@ -1835,14 +1841,14 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                     pushPast: { mode: "arc_slider", sliderKind: sk.id, label: sk.label },
                   })
                 }
-                className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer ${
+                className={`px-3 rounded-[9px] text-xs flex items-center gap-1.5 cursor-pointer h-8 ${
                   slice.pushPast?.mode === "arc_slider" && slice.pushPast.sliderKind === sk.id
                     ? "k-btn-accent"
                     : "bg-[var(--k-bg)] border border-[var(--k-line)] text-[var(--k-muted)]"
                 }`}
               >
                 <KaonaIcon name={sk.icon} size={13} />
-                <span>{sk.label}</span>
+                <span>{sk.name}</span>
               </button>
             ))}
           </div>
@@ -1871,8 +1877,8 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                       );
                       onChange({ ...slice, pushPast: items.length ? { mode: "sub_fan", items } : null });
                     }}
-                    className="text-[var(--k-dim)] hover:text-[var(--k-danger)] cursor-pointer ml-1"
-                    title="Retirer de l’éventail"
+                    className="text-[var(--k-dim)] hover:text-[var(--k-danger)] cursor-pointer ml-1 w-6 h-6 inline-flex items-center justify-center rounded-md"
+                    title={ST(effLocale, "fan.remove")}
                   >
                     <KaonaIcon name="X" size={12} />
                   </button>
@@ -1886,7 +1892,7 @@ export const SliceActionEditor: React.FC<SliceActionEditorProps> = ({
                   type="text"
                   value={fanSearch}
                   onChange={(e) => setFanSearch(e.target.value)}
-                  placeholder="Ajouter une icône / action ou application dans l’éventail (max 8)..."
+                  placeholder={ST(effLocale, "fan.add")}
                   className="w-full h-8 px-3 rounded-lg bg-[var(--k-bg)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none"
                 />
                 <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">

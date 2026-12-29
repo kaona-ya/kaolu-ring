@@ -1,4 +1,4 @@
-// Kaona Wheel v2.5.1 — Native macOS CoreGraphics EventTap + CoreAudio + DisplayServices + Macro Daemon
+// Kaolu Ring v2.5.1 — Native macOS CoreGraphics EventTap + CoreAudio + DisplayServices + Macro Daemon
 // Cross-platform counterpart to native/wheel-hook.cs (same JSON-lines stdin/stdout protocol).
 // Compile on macOS: swiftc -O native/wheel-hook-macos.swift -o native/wheel-hook-macos
 
@@ -68,7 +68,8 @@ final class DaemonState {
     var recordStartPt: CGPoint = .zero
 
     var macroRunning: Bool = false
-    var macroAbort: Bool = false
+    var macroRun: MacroRun? = nil
+    var lastSequence: Int = 0
     var activeMacroId: String = ""
 
     var cachedBrightness: Int = 80
@@ -76,6 +77,15 @@ final class DaemonState {
     var cachedTerminalChildren: [Int32: [String]] = [:]
     var caffeinateProc: Process? = nil
     var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
+
+    // Copies asked for by the app that have not been answered in time (see selection-probe.cjs).
+    var copySentAt: CFAbsoluteTime = 0
+    var userCopyKeyAt: CFAbsoluteTime = 0
+    var userClickAt: CFAbsoluteTime = 0
+    var lateWatchCount: Int = 0
+    var lateWatch: Int = 0
+    var lateBaseline: Int = 0
+    var lateAnswerCount: Int = -1
 }
 
 let state = DaemonState()
@@ -287,7 +297,7 @@ func audioDeviceIsBluetooth(_ devId: AudioDeviceID) -> Bool {
     return transport == UInt32(kAudioDeviceTransportTypeBluetooth) || transport == UInt32(kAudioDeviceTransportTypeBluetoothLE)
 }
 
-/// Bluetooth and audio names may use different apostrophes ("Lucas's" / "Lucas’s").
+/// Bluetooth and audio names may use different apostrophes ("Nora's" / "Nora’s").
 func normalizeAudioName(_ s: String) -> String {
     return s.replacingOccurrences(of: "\u{2019}", with: "'")
         .replacingOccurrences(of: "\u{2018}", with: "'")
@@ -492,7 +502,7 @@ func listMacAudioSessions() -> [[String: Any]] {
         let bid = app.bundleIdentifier ?? ""
         let name = app.localizedName ?? ""
         let lowName = name.lowercased()
-        let isAudioCandidate = mediaBundleCandidates.contains(bid) || lowName.contains("kaona") || lowName.contains("music") || lowName.contains("video")
+        let isAudioCandidate = mediaBundleCandidates.contains(bid) || lowName.contains("kaona") || lowName.contains("kaolu") || lowName.contains("kao player") || lowName.contains("music") || lowName.contains("video")
         if !isAudioCandidate { continue }
         var vol = sysVol
         var muted = sysMuted
@@ -623,7 +633,7 @@ func querySqliteSafeCopy(dbPath: String, sql: String) -> [[String: Any]] {
     }
 }
 
-// Post macOS system media key (NX_KEYTYPE_PLAY = 16, NEXT = 17, PREVIOUS = 18) for browsers / Kaona Music / Electron MediaSession
+// Post macOS system media key (NX_KEYTYPE_PLAY = 16, NEXT = 17, PREVIOUS = 18) for browsers / Kaolu Player / Electron MediaSession
 func postSystemMediaKey(_ keyType: Int32) {
     func postKey(down: Bool) {
         let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
@@ -640,7 +650,7 @@ func postSystemMediaKey(_ keyType: Int32) {
             data2: -1
         ), let cgEv = ev.cgEvent {
             cgEv.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-            cgEv.post(tap: .cghidEventTap)
+            postInput(cgEv)
         }
     }
     postKey(down: true)
@@ -754,7 +764,7 @@ func handleMediaControl(_ action: String) {
             _ = runOsascript("tell application \"Music\" to if player state is not playing then play")
         }
     } else {
-        // Universal macOS media keys for Kaona Music, Arc, Safari, Chrome, VLC, IINA
+        // Universal macOS media keys for Kaolu Player, Arc, Safari, Chrome, VLC, IINA
         let nxKey: Int32 = action == "next" ? 17 : action == "prev" ? 18 : 16
         postSystemMediaKey(nxKey)
     }
@@ -853,7 +863,7 @@ func shouldSkipTriggerForForeground(_ fg: [String: Any]) -> Bool {
         let nonGameExes: Set<String> = [
             "finder", "dock", "safari", "google chrome", "firefox", "arc", "brave browser",
             "microsoft edge", "librewolf", "code", "cursor", "antigravity", "claude",
-            "terminal", "iterm2", "ghostty", "warp", "wezterm", "kaona wheel"
+            "terminal", "iterm2", "ghostty", "warp", "wezterm", "kaolu ring", "kaolu wheel", "kao wheel", "kaona wheel"
         ]
         if !exe.isEmpty && !nonGameExes.contains(exe),
            let pid = fg["pid"] as? Int, pid > 0,
@@ -907,7 +917,7 @@ func listOpenWindows(maxCount: Int = 8) -> [[String: Any]] {
         if layer != 0 { continue }
         guard let ownerPid = win[kCGWindowOwnerPID as String] as? Int32 else { continue }
         let ownerName = (win[kCGWindowOwnerName as String] as? String) ?? ""
-        if ownerName.isEmpty || ownerName == "Window Server" || ownerName == "Dock" || ownerName == "Kaona Wheel" {
+        if ownerName.isEmpty || ownerName == "Window Server" || ownerName == "Dock" || ownerName == "Kaolu Ring" || ownerName == "Kaolu Wheel" || ownerName == "Kao Wheel" || ownerName == "Kaona Wheel" {
             continue
         }
         if seenPids.contains(ownerPid) { continue }
@@ -1035,7 +1045,175 @@ func macKeyCode(for name: String) -> CGKeyCode? {
     return nil
 }
 
-func sendMacChord(_ keys: [String]) {
+#if RECORD_INPUT
+// Test build: the application in front and the clipboard changes are set by "test_desktop".
+var testFront: Int32 = 0
+var testCopies = 1
+func frontmostPid() -> Int32 { return testFront }
+func activateApp(_ pid: Int32) { testFront = pid }
+func pasteboardCount() -> Int { return testCopies }
+#else
+func frontmostPid() -> Int32 { return NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
+func activateApp(_ pid: Int32) {
+    NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
+}
+func pasteboardCount() -> Int { return NSPasteboard.general.changeCount }
+#endif
+
+/// Asks the application under the wheel for a copy, and not at all once another one has come in
+/// front. Cmd+C interrupts nothing in a terminal: no application is skipped here.
+func copyFromTarget(_ target: Int32, waitMs: Int) -> [String: Any] {
+    let replaced: () -> Bool = {
+        let front = frontmostPid()
+        return target > 0 && front > 0 && front != target
+    }
+    if replaced() {
+        // Only the windows of Kaolu Ring give their place back to the target.
+        let front = frontmostPid()
+        if front != getpid() && front != state.parentPid { return ["changed": false, "skipped": "other_window"] }
+    }
+    if target > 0 {
+        activateApp(target)
+        usleep(35_000)
+        if replaced() { return ["changed": false, "skipped": "other_window"] }
+    }
+    let before = pasteboardCount()
+    state.lateBaseline = before
+    state.copySentAt = CFAbsoluteTimeGetCurrent()
+    sendMacChord(["Primary", "C"], askingForCopy: true)
+    let deadline = Date().addingTimeInterval(Double(waitMs) / 1000.0)
+    while pasteboardCount() == before && Date() < deadline { usleep(8_000) }
+    let changed = pasteboardCount() != before
+    // An application may declare its types, then write them: let it finish.
+    if changed { usleep(40_000) }
+    return ["changed": changed]
+}
+
+/// Copy or cut sent by a wheel, a button or a macro counts like the user's own key.
+func noteCopyKey(_ key: CGKeyCode, _ flags: CGEventFlags) {
+    if flags.contains(.maskCommand) && (key == macKeyCode(for: "C") || key == macKeyCode(for: "X")) {
+        state.userCopyKeyAt = CFAbsoluteTimeGetCurrent()
+    }
+}
+
+/// Tells what was copied since, by the user (a key with Cmd, or a click just before) or by a
+/// wheel, a button or a macro, from the late answer to our copy. True when the keyboard and the
+/// mouse cannot be watched here.
+func copiedByUser() -> Bool {
+#if !RECORD_INPUT
+    if globalEventTap == nil { return true }
+#endif
+    let sent = state.copySentAt
+    return state.userCopyKeyAt > sent || state.userClickAt > max(sent, CFAbsoluteTimeGetCurrent() - 1.5)
+}
+
+/// Waits for a clipboard change after a copy that was not answered in time, and says who made it.
+/// restart: count from now, not from that copy. waitMs 0: answers at once.
+func awaitLateCopy(_ mine: Int, waitMs: Int) -> [String: Any] {
+    defer { if state.lateWatch == mine { state.lateWatch = 0 } }
+    let baseline = state.lateBaseline
+    let deadline = Date().addingTimeInterval(Double(waitMs) / 1000.0)
+    while pasteboardCount() == baseline && Date() < deadline && state.lateWatch == mine { usleep(15_000) }
+    if pasteboardCount() == baseline { return ["changed": false, "byUser": false] }
+    let byUser = copiedByUser()
+    usleep(40_000)
+    if !byUser { state.lateAnswerCount = pasteboardCount() }
+    return ["changed": true, "byUser": byUser]
+}
+
+func postInput(_ event: CGEvent) {
+#if RECORD_INPUT
+    // Test build (scripts/check-macro-release.mts): writes the keys and buttons instead of sending them.
+    let names: [CGEventType: String] = [
+        .keyDown: "down", .keyUp: "up", .leftMouseDown: "down", .leftMouseUp: "up",
+        .rightMouseDown: "down", .rightMouseUp: "up", .otherMouseDown: "down", .otherMouseUp: "up",
+    ]
+    guard let way = names[event.type] else { return }
+    let isKey = event.type == .keyDown || event.type == .keyUp
+    let code = event.getIntegerValueField(isKey ? .keyboardEventKeycode : .mouseEventButtonNumber)
+    FileHandle.standardError.write("INPUT \(isKey ? "key" : "mouse") \(code) \(way)\n".data(using: .utf8)!)
+#else
+    event.post(tap: .cghidEventTap)
+#endif
+}
+
+/// One macro being played, or a sequence played by the app, one command per step.
+/// Once stopped it presses nothing any more, whatever it was doing.
+final class MacroRun {
+    let sequence: Int
+    /// One step at a time.
+    let queue = DispatchQueue(label: "kaona.wheel.macro", qos: .userInteractive)
+    var stopped = false
+    init(sequence: Int) { self.sequence = sequence }
+}
+
+/// Keys and mouse buttons this process holds down, in the order they were pressed. The lock is
+/// kept while the event is posted, so that a release can never overtake the press it cancels.
+final class HeldInputs {
+    enum Input: Equatable {
+        case key(CGKeyCode)
+        case button(String)
+    }
+
+    private let lock = NSRecursiveLock()
+    private var held: [Input] = []
+    private var sealed = false
+
+    /// Without a run: a shortcut, which releases its own keys.
+    func press(_ input: Input, _ event: CGEvent, run: MacroRun? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        if sealed || run?.stopped == true { return }
+        if !held.contains(input) { held.append(input) }
+        postInput(event)
+    }
+
+    func release(_ input: Input, _ event: CGEvent) {
+        lock.lock()
+        defer { lock.unlock() }
+        postInput(event)
+        held.removeAll { $0 == input }
+    }
+
+    /// leaving: nothing can be pressed after that.
+    func releaseAll(leaving: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        if leaving { sealed = true }
+        for input in held.reversed() {
+            switch input {
+            case .key(let code):
+                if let src = CGEventSource(stateID: .hidSystemState),
+                   let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
+                    up.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
+                    release(input, up)
+                }
+            case .button(let name):
+                // Where the pointer is now: releasing must not move it.
+                postMacMouseButton(name, down: false, at: CGEvent(source: nil)?.location ?? .zero)
+            }
+        }
+    }
+
+    func locked(_ body: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        body()
+    }
+}
+
+let heldInputs = HeldInputs()
+
+/// The only way out of the process: no key or mouse button stays pressed behind it.
+func exitDaemon() -> Never {
+    heldInputs.locked { state.macroRun?.stopped = true }
+    heldInputs.releaseAll(leaving: true)
+    state.caffeinateProc?.terminate()
+    exit(0)
+}
+
+/// askingForCopy: the copy of copyFromTarget, which is not one of the user.
+func sendMacChord(_ keys: [String], askingForCopy: Bool = false) {
     var flags = CGEventFlags()
     var mainKey: CGKeyCode? = nil
     let upper = keys.map { $0.uppercased() }
@@ -1081,9 +1259,10 @@ func sendMacChord(_ keys: [String]) {
     up.flags = flags
     down.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
     up.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-    down.post(tap: .cghidEventTap)
+    if !askingForCopy { noteCopyKey(keyCode, flags) }
+    heldInputs.press(.key(keyCode), down)
     usleep(12_000)
-    up.post(tap: .cghidEventTap)
+    heldInputs.release(.key(keyCode), up)
 }
 
 func typeUnicodeText(_ text: String) {
@@ -1095,8 +1274,8 @@ func typeUnicodeText(_ text: String) {
     up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
     down.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
     up.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-    down.post(tap: .cghidEventTap)
-    up.post(tap: .cghidEventTap)
+    postInput(down)
+    postInput(up)
 }
 
 func snapFrontmostWindow(_ mode: String) {
@@ -1293,7 +1472,7 @@ func shouldRemapMouseButton(_ buttonName: String) -> (Bool, [String: Any]) {
         return (false, fg)
     }
     let exe = normalizeExeToken((fg["exeName"] as? String) ?? "")
-    if exe == "kaona wheel" || exe == "kaona-wheel" {
+    if exe == "kaolu ring" || exe == "kaolu-ring" || exe == "kaolu wheel" || exe == "kaolu-wheel" || exe == "kao wheel" || exe == "kao-wheel" || exe == "kaona wheel" || exe == "kaona-wheel" {
         return (false, fg)
     }
     if shouldSkipTriggerForForeground(fg) { return (false, fg) }
@@ -1371,7 +1550,7 @@ func stopMacroRecordingAndEmit() {
     }
 }
 
-func postMacMouseButton(_ buttonName: String, down: Bool, at pt: CGPoint) {
+func postMacMouseButton(_ buttonName: String, down: Bool, at pt: CGPoint, run: MacroRun? = nil) {
     guard let src = CGEventSource(stateID: .hidSystemState) else { return }
     let evType: CGEventType
     let cgBtn: CGMouseButton
@@ -1388,43 +1567,90 @@ func postMacMouseButton(_ buttonName: String, down: Bool, at pt: CGPoint) {
     }
     if let ev = CGEvent(mouseEventSource: src, mouseType: evType, mouseCursorPosition: pt, mouseButton: cgBtn) {
         ev.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-        ev.post(tap: .cghidEventTap)
+        let input = HeldInputs.Input.button(buttonName.lowercased())
+        if down {
+            heldInputs.press(input, ev, run: run)
+        } else {
+            heldInputs.release(input, ev)
+        }
     }
 }
 
-func stopMacMacro() {
-    state.macroAbort = true
-    if state.macroRunning {
-        state.macroRunning = false
-        emit(["ev": "macro_state", "running": false, "macroId": state.activeMacroId, "mode": "idle", "iteration": 0])
+/// True also between two steps of a sequence that is not finished.
+func macroActive() -> Bool {
+    if state.macroRunning { return true }
+    guard let run = state.macroRun else { return false }
+    return run.sequence > 0 && !run.stopped
+}
+
+func stopMacMacro(_ reason: String) {
+    let active = macroActive()
+    heldInputs.locked { state.macroRun?.stopped = true }
+    heldInputs.releaseAll()
+    state.macroRunning = false
+    if active {
+        emit(["ev": "macro_state", "running": false, "macroId": state.activeMacroId, "mode": "idle", "iteration": 0, "reason": reason])
     }
+}
+
+/// End of a sequence, unless a newer macro has already replaced it.
+func endMacSequence(_ sequence: Int) {
+    guard let run = state.macroRun, run.sequence > 0, run.sequence == sequence else { return }
+    heldInputs.locked { run.stopped = true }
+    heldInputs.releaseAll()
+    state.macroRunning = false
 }
 
 func startMacMacroExecution(_ obj: [String: Any]) {
     let macroId = (obj["macroId"] as? String) ?? "macro"
     let mode = (obj["mode"] as? String) ?? "once"
     if mode == "toggle_loop" && state.macroRunning && state.activeMacroId == macroId {
-        stopMacMacro()
+        stopMacMacro("toggled_off")
         return
     }
-    stopMacMacro()
-    guard let steps = obj["steps"] as? [[String: Any]], !steps.isEmpty else { return }
+    // The app plays some sequences one step at a time: what a step holds is kept for the next one.
+    // Numbers grow from one sequence to the next: a late step of a stopped one is refused.
+    let sequence = (obj["sequence"] as? Int) ?? 0
+    let stepDone: (Bool) -> Void = { stopped in
+        if sequence > 0 { emit(["ev": "macro_step_done", "reqId": (obj["reqId"] as? String) ?? "", "stopped": stopped]) }
+    }
+    let run: MacroRun
+    if sequence == 0 || sequence > state.lastSequence {
+        stopMacMacro("superseded")
+        run = MacroRun(sequence: sequence)
+        state.lastSequence = max(sequence, state.lastSequence)
+    } else if let current = state.macroRun, current.sequence == sequence, !current.stopped {
+        run = current
+    } else {
+        stepDone(true)
+        return
+    }
+    guard let steps = obj["steps"] as? [[String: Any]], !steps.isEmpty else {
+        stepDone(false)
+        return
+    }
     let repeatCount = max(1, (obj["repeatCount"] as? Int) ?? 1)
     let coordMode = (obj["coordMode"] as? String) ?? "relative_cursor"
 
-    state.macroAbort = false
-    state.macroRunning = true
-    state.activeMacroId = macroId
+    heldInputs.locked {
+        state.macroRun = run
+        state.macroRunning = true
+        state.activeMacroId = macroId
+    }
 
-    DispatchQueue.global(qos: .userInteractive).async {
+    run.queue.async {
         let startCursor = CGEvent(source: nil)?.location ?? .zero
         var iter = 0
-        while !state.macroAbort {
+        defer { stepDone(run.stopped) }
+        while !run.stopped {
             iter += 1
-            emit(["ev": "macro_state", "running": true, "macroId": macroId, "mode": mode, "iteration": iter])
+            // The app announces its sequences itself.
+            if sequence == 0 {
+                emit(["ev": "macro_state", "running": true, "macroId": macroId, "mode": mode, "iteration": iter])
+            }
 
             for step in steps {
-                if state.macroAbort { break }
+                if run.stopped { break }
                 let stype = (step["type"] as? String) ?? ""
                 if stype == "delay" {
                     let ms = max(0, (step["ms"] as? Int) ?? (step["delayMs"] as? Int) ?? 100)
@@ -1452,24 +1678,29 @@ func startMacMacroExecution(_ obj: [String: Any]) {
                        let src = CGEventSource(stateID: .hidSystemState),
                        let ev = CGEvent(keyboardEventSource: src, virtualKey: kc, keyDown: stype == "key_down") {
                         ev.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-                        ev.post(tap: .cghidEventTap)
+                        if stype == "key_down" {
+                            noteCopyKey(kc, ev.flags)
+                            heldInputs.press(.key(kc), ev, run: run)
+                        } else {
+                            heldInputs.release(.key(kc), ev)
+                        }
                     }
                 case "text":
                     if let txt = step["text"] as? String { typeUnicodeText(txt) }
                 case "mouse_click":
                     let btn = (step["button"] as? String) ?? "left"
-                    postMacMouseButton(btn, down: true, at: targetPt)
+                    postMacMouseButton(btn, down: true, at: targetPt, run: run)
                     usleep(14_000)
                     postMacMouseButton(btn, down: false, at: targetPt)
                 case "mouse_down":
-                    postMacMouseButton((step["button"] as? String) ?? "left", down: true, at: targetPt)
+                    postMacMouseButton((step["button"] as? String) ?? "left", down: true, at: targetPt, run: run)
                 case "mouse_up":
                     postMacMouseButton((step["button"] as? String) ?? "left", down: false, at: targetPt)
                 case "mouse_move":
                     if let src = CGEventSource(stateID: .hidSystemState),
                        let mv = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: targetPt, mouseButton: .left) {
                         mv.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-                        mv.post(tap: .cghidEventTap)
+                        postInput(mv)
                     }
                 case "wheel_v", "wheel_h":
                     let delta = Int32(((step["delta"] as? Int) ?? 120) / 30)
@@ -1483,14 +1714,14 @@ func startMacMacroExecution(_ obj: [String: Any]) {
                            wheel3: 0
                        ) {
                         sc.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-                        sc.post(tap: .cghidEventTap)
+                        postInput(sc)
                     }
                 default:
                     break
                 }
 
                 let waitMs = max(0, (step["delayMs"] as? Int) ?? 20)
-                if waitMs > 0 && !state.macroAbort {
+                if waitMs > 0 && !run.stopped {
                     usleep(useconds_t(waitMs * 1000))
                 }
             }
@@ -1500,7 +1731,15 @@ func startMacMacroExecution(_ obj: [String: Any]) {
             if mode == "while_held" && !state.isTriggerHeld { break }
             usleep(15_000)
         }
-        state.macroRunning = false
+        var stoppedByAnother = false
+        heldInputs.locked {
+            stoppedByAnother = run.stopped
+            if stoppedByAnother { return }
+            if sequence == 0 { heldInputs.releaseAll() }
+            state.macroRunning = false
+        }
+        // Already released and announced by whoever stopped it.
+        if stoppedByAnother || sequence > 0 { return }
         emit(["ev": "macro_state", "running": false, "macroId": macroId, "mode": "idle", "iteration": iter])
     }
 }
@@ -1534,6 +1773,10 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
             return nil
         }
     }
+
+    if type == .keyDown && event.flags.contains(.maskCommand) { state.userCopyKeyAt = CFAbsoluteTimeGetCurrent() }
+    // A click in the wheel copies nothing in the application under it.
+    if (type == .leftMouseUp || type == .rightMouseUp) && !state.wheelOpen { state.userClickAt = CFAbsoluteTimeGetCurrent() }
 
     if type == .leftMouseDown {
         state.leftButtonDown = true
@@ -1721,8 +1964,8 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
         let sFlag = event.flags.contains(.maskShift)
         let wFlag = event.flags.contains(.maskCommand)
 
-        if type == .keyDown && kc == 53 && state.macroRunning {
-            stopMacMacro()
+        if type == .keyDown && kc == 53 && macroActive() {
+            stopMacMacro("emergency_escape")
             return nil
         }
 
@@ -2109,7 +2352,21 @@ func handleCommand(_ obj: [String: Any]) {
         startMacMacroExecution(obj)
 
     case "stop_macro":
-        stopMacMacro()
+        stopMacMacro("manual_stop")
+
+    case "release_macro_inputs":
+        endMacSequence((obj["sequence"] as? Int) ?? 0)
+
+#if RECORD_INPUT
+    case "test_stop_key":
+        if macroActive() { stopMacMacro("emergency_escape") }
+
+    case "test_desktop":
+        if let front = obj["front"] as? Int32 { testFront = front }
+        if let copies = obj["copies"] as? Int { testCopies += copies }
+        if (obj["userKey"] as? Bool) ?? false { state.userCopyKeyAt = CFAbsoluteTimeGetCurrent() }
+        if (obj["userClick"] as? Bool) ?? false { state.userClickAt = CFAbsoluteTimeGetCurrent() }
+#endif
 
     case "emit_bind_key":
         let keyToBind = ((obj["key"] as? String) ?? "F14").isEmpty ? "F14" : ((obj["key"] as? String) ?? "F14")
@@ -2249,12 +2506,27 @@ func handleCommand(_ obj: [String: Any]) {
         sendMacChord(["Primary", "V"])
 
     case "copy_from_target":
-        if let targetPid = obj["hwnd"] as? Int32, targetPid > 0 {
-            NSRunningApplication(processIdentifier: targetPid)?.activate(options: [.activateIgnoringOtherApps])
-            usleep(35_000)
+        let target = (obj["hwnd"] as? Int32) ?? 0
+        let waitMs = max(0, min(2000, (obj["waitMs"] as? Int) ?? 0))
+        DispatchQueue.global(qos: .userInitiated).async {
+            var reply = copyFromTarget(target, waitMs: waitMs)
+            reply["ev"] = "copy_sent"
+            reply["reqId"] = reqId
+            emit(reply)
         }
-        sendMacChord(["Primary", "C"])
-        emit(["ev": "copy_sent", "reqId": reqId])
+
+    case "await_late_copy":
+        if (obj["restart"] as? Bool) ?? false { state.lateBaseline = pasteboardCount() }
+        let waitMs = max(0, min(10_000, (obj["waitMs"] as? Int) ?? 0))
+        state.lateWatchCount += 1
+        let mine = state.lateWatchCount
+        state.lateWatch = mine // Ends the watch before this one.
+        DispatchQueue.global(qos: .userInitiated).async {
+            var reply = awaitLateCopy(mine, waitMs: waitMs)
+            reply["ev"] = "late_copy"
+            reply["reqId"] = reqId
+            emit(reply)
+        }
 
     case "snap_window":
         if let mode = obj["mode"] as? String { snapFrontmostWindow(mode) }
@@ -2319,9 +2591,9 @@ func handleCommand(_ obj: [String: Any]) {
             up.flags = [.maskCommand, .maskControl]
             down.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
             up.setIntegerValueField(.eventSourceUserData, value: MAGIC_EVENT_USER_DATA)
-            down.post(tap: .cghidEventTap)
+            postInput(down)
             usleep(15_000)
-            up.post(tap: .cghidEventTap)
+            postInput(up)
         }
 
     case "get_foreground":
@@ -2331,16 +2603,14 @@ func handleCommand(_ obj: [String: Any]) {
         emit(fg)
 
     case "quit":
-        stopMacMacro()
-        state.caffeinateProc?.terminate()
-        exit(0)
+        exitDaemon()
 
     default:
         break
     }
 }
 
-// Parse optional --parent-pid watchdog so force-quitting Kaona Wheel.app terminates wheel-hook-macos cleanly
+// Parse optional --parent-pid watchdog so force-quitting Kaolu Ring.app terminates wheel-hook-macos cleanly
 var parentPidToWatch: pid_t = 0
 let cliArgs = CommandLine.arguments
 if let idx = cliArgs.firstIndex(of: "--parent-pid"), idx + 1 < cliArgs.count, let parsed = Int32(cliArgs[idx + 1]) {
@@ -2348,25 +2618,36 @@ if let idx = cliArgs.firstIndex(of: "--parent-pid"), idx + 1 < cliArgs.count, le
     state.parentPid = parsed
 }
 
+// Kept here: a timer nobody holds is cancelled at once.
+var parentWatchdog: DispatchSourceTimer? = nil
 if parentPidToWatch > 0 {
     let watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
     watchdog.schedule(deadline: .now() + 1.5, repeating: 1.5)
     watchdog.setEventHandler {
         if kill(parentPidToWatch, 0) != 0 && errno == ESRCH {
-            state.caffeinateProc?.terminate()
-            exit(0)
+            exitDaemon()
         }
     }
     watchdog.resume()
+    parentWatchdog = watchdog
 }
+
+// The system ends the process with this signal (session closing): same clean exit.
+// An empty handler, not SIG_IGN: programs started from here would inherit the latter.
+signal(SIGTERM) { _ in }
+let terminationSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global(qos: .userInitiated))
+terminationSignal.setEventHandler { exitDaemon() }
+terminationSignal.resume()
 
 // Event-driven NSPasteboard.general.changeCount watcher (< 1 µs integer check, 0% CPU)
 let pasteboardTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
 pasteboardTimer.schedule(deadline: .now() + 0.35, repeating: 0.35)
 pasteboardTimer.setEventHandler {
-    let curCount = NSPasteboard.general.changeCount
-    if curCount != state.lastPasteboardChangeCount {
+    let curCount = pasteboardCount()
+    if state.lateWatch == 0 && curCount != state.lastPasteboardChangeCount {
         state.lastPasteboardChangeCount = curCount
+        // Not copied by the user, and being taken back.
+        if curCount == state.lateAnswerCount { return }
         emit(["ev": "clipboard_changed", "seq": curCount, "confidential": isPasteboardConfidential()])
     }
 }
@@ -2382,8 +2663,7 @@ DispatchQueue.global(qos: .userInteractive).async {
             handleCommand(obj)
         }
     }
-    state.caffeinateProc?.terminate()
-    exit(0)
+    exitDaemon()
 }
 
 let mask: CGEventMask =

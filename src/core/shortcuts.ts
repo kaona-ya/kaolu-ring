@@ -2,6 +2,8 @@
 // the pause button, listed in Settings. A shortcut works inside the Studio, or everywhere when it is
 // marked global (registered by the main process, which reports when the system refuses it).
 
+import { APP_NAME, SUITE } from "./suiteNames.ts";
+
 export interface UserShortcut {
   /** Display tokens, one per key ("Ctrl", "Shift", "K"). */
   keys: string[];
@@ -14,18 +16,18 @@ export type ShortcutMap = Record<string, UserShortcut>;
 
 export const SHORTCUTS_STORAGE_KEY = "kaona:shortcuts";
 
-/** Global defaults of the other Kaona apps and of Wheel itself: a Studio shortcut must not shadow them. */
+/** Global defaults of the other Kaolu apps and of Wheel itself: a Studio shortcut must not shadow them. */
 export const KAONA_DEFAULT_CHORDS: Array<{ app: string; accel: string }> = [
-  { app: "Kaona Flow", accel: "Control+Super" },
-  { app: "Kaona Flow", accel: "Control+Super+Space" },
-  { app: "Kaona Wheel", accel: "Alt+Super" },
-  { app: "Kaona Wheel", accel: "Alt+Space" },
-  { app: "Kaona Capture", accel: "PrintScreen" },
-  { app: "Kaona Capture", accel: "Shift+PrintScreen" },
-  { app: "Kaona Capture", accel: "Control+PrintScreen" },
-  { app: "Kaona Capture", accel: "Command+Shift+2" },
-  { app: "Kaona Capture", accel: "Command+Shift+7" },
-  { app: "Kaona Capture", accel: "Command+Shift+8" },
+  { app: SUITE.voice, accel: "Control+Super" },
+  { app: SUITE.voice, accel: "Control+Super+Space" },
+  { app: APP_NAME, accel: "Alt+Super" },
+  { app: APP_NAME, accel: "Alt+Space" },
+  { app: SUITE.clip, accel: "PrintScreen" },
+  { app: SUITE.clip, accel: "Shift+PrintScreen" },
+  { app: SUITE.clip, accel: "Control+PrintScreen" },
+  { app: SUITE.clip, accel: "Command+Shift+2" },
+  { app: SUITE.clip, accel: "Command+Shift+7" },
+  { app: SUITE.clip, accel: "Command+Shift+8" },
 ];
 
 export type ShortcutProblem =

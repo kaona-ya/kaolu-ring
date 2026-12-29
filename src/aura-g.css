@@ -1,4 +1,4 @@
-/* Kaona — boutons « Aura » (direction G).
+/* Kaolu — boutons « Aura » (direction G).
    À copier tel quel dans chaque appli, avec aura-g.js. Nécessite theme-g.css (--kg-tint, --kg-tint-ink).
    Principe : verre presque invisible au repos ; au survol, la lumière de la teinte suit le curseur
    sur tout le bouton (liseré de contour d'épaisseur égale sur les quatre côtés, plus un voile intérieur). Le bouton d'accent garde un liseré discret. */

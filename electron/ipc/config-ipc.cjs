@@ -7,6 +7,8 @@
 // and fields) and through the approval store (sensitive actions from another
 // machine are quarantined or confirmed before they can run).
 
+const { app: APP_NAME } = require("../brand.json");
+
 // Settings that belong to this device or to its owner: never in a shareable export.
 const DEVICE_ONLY_SETTINGS = [
   "paused",
@@ -40,9 +42,9 @@ function buildShareableExport(config, configGuard) {
   return { payload: { version: config.version, settings, profiles, macros }, removed };
 }
 
-/** A .json or .kaonawheel.json path is kept as chosen; anything else gets .kaonawheel.json. */
+/** A .json path is kept as chosen; anything else gets .kaoluring.json. */
 function normalizeConfigExportPath(filePath) {
-  return filePath.endsWith(".json") ? filePath : `${filePath}.kaonawheel.json`;
+  return filePath.endsWith(".json") ? filePath : `${filePath}.kaoluring.json`;
 }
 
 function profileFileSlug(prof) {
@@ -55,7 +57,7 @@ function profileFileSlug(prof) {
 }
 
 /**
- * Turns the content of a .kaonaprofile.json (envelope or bare profile) into a
+ * Turns the content of a .kaoluprofile.json (envelope or bare profile) into a
  * profile ready to be added, or null when it is not a valid profile.
  */
 function buildImportedProfile(raw, { configGuard, msgLocale, now = Date.now }) {
@@ -90,12 +92,53 @@ function buildImportedProfile(raw, { configGuard, msgLocale, now = Date.now }) {
   };
 }
 
+const MAX_SHOWN_NAMES = 6;
+
+/** What an imported profile does without the wheel being opened, one line each; empty when nothing. */
+function describeAutomaticBindings(profile, msgLocale) {
+  const lines = [];
+  const names = [...(profile.matchExes || []), ...(profile.matchTitles || []), ...(profile.matchChildExes || [])];
+  if (names.length > 0) {
+    const shown = names.slice(0, MAX_SHOWN_NAMES).map((n) => n.replace(/\s+/g, " ").slice(0, 60)).join(", ");
+    const more = names.length > MAX_SHOWN_NAMES ? "…" : "";
+    lines.push(
+      msgLocale(`Il s'active tout seul avec : ${shown}${more}`, `It turns on by itself with: ${shown}${more}`)
+    );
+  }
+  for (const [button, action] of Object.entries(profile.mouseButtons || {})) {
+    if (!action) continue;
+    const does = action.type === "shortcut" ? (action.keys || []).join(" + ") : action.type === "text_snippet" ? action.text : "";
+    const shown = String(does || "").replace(/\s+/g, " ").slice(0, 60);
+    lines.push(
+      msgLocale(
+        `Il change le bouton de souris ${button}${shown ? ` : ${shown}` : ""}`,
+        `It changes the ${button} mouse button${shown ? `: ${shown}` : ""}`
+      )
+    );
+  }
+  return lines;
+}
+
+/** The same profile under an id and a name no other profile uses. */
+function asSeparateProfile(profile, profiles, now) {
+  const ids = new Set(profiles.map((p) => p && p.id));
+  const names = new Set(profiles.map((p) => p && p.name));
+  const stem = `${profile.id.slice(0, 100)}-${now().toString(36)}`;
+  let id = stem;
+  for (let n = 2; ids.has(id); n++) id = `${stem}-${n}`;
+  let name = profile.name;
+  for (let n = 2; names.has(name); n++) name = `${profile.name.slice(0, 54)} (${n})`;
+  return { ...profile, id, name };
+}
+
 /**
  * @param {object} ipcMain  the guarded ipcMain (see window-security.cjs)
  * @param {object} deps
  * @param {() => object} deps.getConfig
  * @param {(config: object) => void} deps.setConfig
- * @param {() => void} deps.applyConfig  persist, resync the daemon and the tray, broadcast config:updated
+ * @param {(opts?: { keepPrevious?: boolean }) => void} deps.applyConfig  persist, resync the daemon and the tray, broadcast
+ *   config:updated; keepPrevious: the settings being replaced get their own backup copy
+ * @param {() => boolean} [deps.isConfigWaiting]  true while the settings file cannot be read
  * @param {() => object} deps.buildBootstrap  the wheel:getBootstrap payload
  * @param {(next: object, opts?: object) => object} deps.deepMergeConfig
  * @param {object} deps.defaultConfig
@@ -125,6 +168,45 @@ function registerConfigIpc(ipcMain, deps) {
     return choice;
   }
 
+  /** The file holds a profile this device already has: "cancel", "both" or "replace". */
+  async function askSameProfile(existing, incoming) {
+    const res = await dialog.showMessageBox(deps.getParentWindow(), {
+      type: "question",
+      title: APP_NAME,
+      message: msgLocale(
+        `Vous avez déjà le profil « ${existing.name} ». Que faire de celui du fichier ?`,
+        `You already have the profile "${existing.name}". What should happen to the one in the file?`
+      ),
+      detail: msgLocale(
+        `Garder les deux : « ${incoming.name} » est ajouté à côté du vôtre. Pour une même appli, le vôtre reste prioritaire.
+
+Remplacer : celui du fichier prend la place du vôtre.`,
+        `Keep both: "${incoming.name}" is added next to yours. For the same app, yours comes first.
+
+Replace: the one in the file takes the place of yours.`
+      ),
+      buttons: [msgLocale("Annuler", "Cancel"), msgLocale("Garder les deux", "Keep both"), msgLocale("Remplacer", "Replace")],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true,
+    });
+    return res.response === 2 ? "replace" : res.response === 1 ? "both" : "cancel";
+  }
+
+  const photograph = () => JSON.parse(JSON.stringify(deps.getConfig()));
+
+  /** Import and reset wait for the user's own settings: null when they can be replaced. */
+  const refusedWhileWaiting = () =>
+    deps.isConfigWaiting && deps.isConfigWaiting()
+      ? {
+          ok: false,
+          error: msgLocale(
+            "Vos réglages n'ont pas encore pu être lus. Réessayez dans un instant.",
+            "Your settings could not be read yet. Try again in a moment."
+          ),
+        }
+      : null;
+
   ipcMain.handle("wheel:getBootstrap", () => deps.buildBootstrap());
 
   ipcMain.handle("wheel:saveConfig", (_e, nextConfig) => {
@@ -133,17 +215,34 @@ function registerConfigIpc(ipcMain, deps) {
     return deps.getConfig();
   });
 
-  ipcMain.handle("wheel:resetDefaults", () => {
+  ipcMain.handle("wheel:resetDefaults", async () => {
+    const refused = refusedWhileWaiting();
+    if (refused) return refused;
+    const answer = await dialog.showMessageBox(deps.getParentWindow(), {
+      type: "warning",
+      title: APP_NAME,
+      message: msgLocale("Revenir aux réglages d'origine ?", "Go back to the default settings?"),
+      detail: msgLocale(
+        "Vos profils, macros, extraits, notes et réglages (déclencheur compris) seront remplacés par ceux d'origine.\n\nVous pourrez revenir en arrière avec Ctrl+Z (Cmd+Z sur Mac) tant que cette fenêtre reste ouverte, et une copie de vos réglages est gardée dans le dossier de données.",
+        "Your profiles, macros, snippets, notes and settings (trigger included) will be replaced by the default ones.\n\nYou can undo this with Ctrl+Z (Cmd+Z on a Mac) while this window stays open, and a copy of your settings is kept in the data folder."
+      ),
+      buttons: [msgLocale("Annuler", "Cancel"), msgLocale("Réinitialiser", "Reset")],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (answer.response !== 1) return { ok: false };
+    const previousConfig = photograph();
     deps.setConfig(JSON.parse(JSON.stringify(deps.defaultConfig)));
-    deps.applyConfig();
-    return deps.getConfig();
+    deps.applyConfig({ keepPrevious: true });
+    return { ok: true, config: deps.getConfig(), previousConfig };
   });
 
   ipcMain.handle("wheel:exportConfig", async () => {
     const parent = deps.getParentWindow();
     const kind = await dialog.showMessageBox(parent, {
       type: "question",
-      title: "Kaona Wheel",
+      title: APP_NAME,
       message: msgLocale("Que voulez-vous exporter ?", "What do you want to export?"),
       detail: msgLocale(
         "Export à partager : profils, macros, thème et réglages de la roue. Sans bloc-notes, extraits, historique de la pipette ni réglages propres à cet appareil ; les éléments qui contiennent une clé d'API ou un jeton sont retirés.\n\nSauvegarde complète : tout, y compris le bloc-notes et les extraits. À garder pour vous.",
@@ -161,15 +260,15 @@ function registerConfigIpc(ipcMain, deps) {
     if (kind.response === 0) return { ok: false };
     const shareable = kind.response === 1;
     const res = await dialog.showSaveDialog(parent, {
-      title: msgLocale("Exporter la configuration Kaona Wheel", "Export Kaona Wheel configuration"),
+      title: msgLocale("Exporter la configuration Kaolu Ring", "Export Kaolu Ring configuration"),
       defaultPath: deps.path.join(
         deps.getDocumentsDir(),
-        msgLocale("ma-configuration.kaonawheel.json", "kaona-wheel-config.kaonawheel.json")
+        msgLocale("ma-configuration.kaoluring.json", "kaolu-ring-config.kaoluring.json")
       ),
       filters: [
         {
-          name: msgLocale("Configuration Kaona Wheel", "Kaona Wheel Configuration"),
-          extensions: ["kaonawheel.json", "json"],
+          name: msgLocale("Configuration Kaolu Ring", "Kaolu Ring Configuration"),
+          extensions: ["kaoluring.json", "json"],
         },
       ],
     });
@@ -184,14 +283,16 @@ function registerConfigIpc(ipcMain, deps) {
   });
 
   ipcMain.handle("wheel:importConfig", async () => {
+    const refused = refusedWhileWaiting();
+    if (refused) return refused;
     const parent = deps.getParentWindow();
     const res = await dialog.showOpenDialog(parent, {
       title: msgLocale(
-        "Importer une configuration Kaona Wheel (.kaonawheel.json)",
-        "Import Kaona Wheel configuration (.kaonawheel.json)"
+        "Importer une configuration Kaolu Ring (.kaoluring.json)",
+        "Import Kaolu Ring configuration (.kaoluring.json)"
       ),
       properties: ["openFile"],
-      filters: [{ name: msgLocale("Configuration Kaona Wheel", "Kaona Wheel Configuration"), extensions: ["json"] }],
+      filters: [{ name: msgLocale("Configuration Kaolu Ring", "Kaolu Ring Configuration"), extensions: ["json"] }],
     });
     if (res.canceled || !res.filePaths || !res.filePaths[0]) return { ok: false };
     try {
@@ -203,8 +304,8 @@ function registerConfigIpc(ipcMain, deps) {
         return {
           ok: false,
           error: msgLocale(
-            "Ce fichier JSON n'est pas une configuration Kaona Wheel valide.",
-            "This JSON file is not a valid Kaona Wheel configuration."
+            "Ce fichier JSON n'est pas une configuration Kaolu Ring valide.",
+            "This JSON file is not a valid Kaolu Ring configuration."
           ),
         };
       }
@@ -217,7 +318,7 @@ function registerConfigIpc(ipcMain, deps) {
       if (vetted === "none") {
         const confirm = await dialog.showMessageBox(parent, {
           type: "question",
-          title: "Kaona Wheel",
+          title: APP_NAME,
           message: summaryLine,
           buttons: [msgLocale("Annuler", "Cancel"), msgLocale("Importer", "Import")],
           defaultId: 1,
@@ -226,11 +327,13 @@ function registerConfigIpc(ipcMain, deps) {
         });
         if (confirm.response !== 1) return { ok: false };
       }
+      // For Undo in the Studio: applyConfig sends the new configuration to the page before this answer.
+      const previousConfig = photograph();
       deps.setConfig(deps.deepMergeConfig(incoming));
-      deps.applyConfig();
-      return { ok: true, config: deps.getConfig() };
+      deps.applyConfig({ keepPrevious: true });
+      return { ok: true, config: deps.getConfig(), previousConfig };
     } catch (err) {
-      return { ok: false, error: String(err) };
+      return { ok: false, error: String((err && err.message) || err) };
     }
   });
 
@@ -239,11 +342,11 @@ function registerConfigIpc(ipcMain, deps) {
     if (!prof) return { ok: false, error: msgLocale("Profil introuvable.", "Profile not found.") };
     const res = await dialog.showSaveDialog(deps.getParentWindow(), {
       title: msgLocale(`Exporter le profil « ${prof.name} »`, `Export profile "${prof.name}"`),
-      defaultPath: deps.path.join(deps.getDocumentsDir(), `${profileFileSlug(prof)}.kaonaprofile.json`),
-      filters: [{ name: msgLocale("Profil Kaona Wheel", "Kaona Wheel Profile"), extensions: ["kaonaprofile.json", "json"] }],
+      defaultPath: deps.path.join(deps.getDocumentsDir(), `${profileFileSlug(prof)}.kaoluprofile.json`),
+      filters: [{ name: msgLocale("Profil Kaolu Ring", "Kaolu Ring Profile"), extensions: ["kaoluprofile.json", "json"] }],
     });
     if (res.canceled || !res.filePath) return { ok: false };
-    const outPath = res.filePath.endsWith(".json") ? res.filePath : `${res.filePath}.kaonaprofile.json`;
+    const outPath = res.filePath.endsWith(".json") ? res.filePath : `${res.filePath}.kaoluprofile.json`;
     const envelope = {
       schema: "kaona-wheel-profile-v1",
       version: deps.defaultConfig.version,
@@ -255,17 +358,19 @@ function registerConfigIpc(ipcMain, deps) {
   });
 
   ipcMain.handle("profile:importSingle", async () => {
+    const refused = refusedWhileWaiting();
+    if (refused) return refused;
     const res = await dialog.showOpenDialog(deps.getParentWindow(), {
       title: msgLocale(
-        "Importer un profil Kaona Wheel (.kaonaprofile.json)",
-        "Import Kaona Wheel profile (.kaonaprofile.json)"
+        "Importer un profil Kaolu Ring (.kaoluprofile.json)",
+        "Import Kaolu Ring profile (.kaoluprofile.json)"
       ),
       properties: ["openFile"],
-      filters: [{ name: msgLocale("Profil Kaona Wheel", "Kaona Wheel Profile"), extensions: ["json"] }],
+      filters: [{ name: msgLocale("Profil Kaolu Ring", "Kaolu Ring Profile"), extensions: ["json"] }],
     });
     if (res.canceled || !res.filePaths || !res.filePaths[0]) return { ok: false };
     try {
-      const importedProf = buildImportedProfile(deps.readImportedJsonFile(res.filePaths[0]), {
+      let importedProf = buildImportedProfile(deps.readImportedJsonFile(res.filePaths[0]), {
         configGuard,
         msgLocale,
         now,
@@ -274,18 +379,38 @@ function registerConfigIpc(ipcMain, deps) {
         return {
           ok: false,
           error: msgLocale(
-            "Ce fichier JSON n'est pas un profil Kaona Wheel valide.",
-            "This JSON file is not a valid Kaona Wheel profile."
+            "Ce fichier JSON n'est pas un profil Kaolu Ring valide.",
+            "This JSON file is not a valid Kaolu Ring profile."
           ),
         };
       }
-      const vetted = await vetSensitive(
-        { profiles: [importedProf] },
-        msgLocale(`Importer le profil « ${importedProf.name} » ?`, `Import profile "${importedProf.name}"?`)
-      );
+      // Asked before the approval of programs, so that Cancel leaves no trace.
+      const sameId = (deps.getConfig().profiles || []).find((p) => p && p.id === importedProf.id);
+      if (sameId) {
+        // A default profile is never replaced by an import with the same id.
+        const choice = sameId.isDefault ? "both" : await askSameProfile(sameId, importedProf);
+        if (choice === "cancel") return { ok: false };
+        if (choice === "both") importedProf = asSeparateProfile(importedProf, deps.getConfig().profiles, now);
+      }
+      const question = msgLocale(`Importer le profil « ${importedProf.name} » ?`, `Import profile "${importedProf.name}"?`);
+      const bindings = describeAutomaticBindings(importedProf, msgLocale);
+      const vetted = await vetSensitive({ profiles: [importedProf] }, [question, ...bindings].join("\n"));
       if (vetted === "cancel") return { ok: false };
+      if (vetted === "none" && bindings.length > 0) {
+        const confirm = await dialog.showMessageBox(deps.getParentWindow(), {
+          type: "question",
+          title: APP_NAME,
+          message: question,
+          detail: bindings.join("\n"),
+          buttons: [msgLocale("Annuler", "Cancel"), msgLocale("Importer", "Import")],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (confirm.response !== 1) return { ok: false };
+      }
+      const previousConfig = photograph();
       const config = deps.getConfig();
-      // A default profile is never replaced by an import with the same id.
       const existingIdx = (config.profiles || []).findIndex((p) => p && p.id === importedProf.id && !p.isDefault);
       if (existingIdx >= 0) config.profiles[existingIdx] = importedProf;
       else config.profiles.push(importedProf);
@@ -293,7 +418,7 @@ function registerConfigIpc(ipcMain, deps) {
         config.deletedProfileIds = config.deletedProfileIds.filter((id) => id !== importedProf.id);
       }
       deps.applyConfig();
-      return { ok: true, config: deps.getConfig(), profile: importedProf };
+      return { ok: true, config: deps.getConfig(), previousConfig, profile: importedProf };
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
     }

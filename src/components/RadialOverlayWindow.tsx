@@ -24,19 +24,28 @@ import { haptics } from "../core/haptics";
 import { flashSectorNow, playKaonaSound } from "../core/kaonaKit";
 import { ICON_NAMES, KaonaIcon } from "../core/icons";
 import { applyDocumentLocale, resolveLocale, t, trText } from "../core/i18n";
+import { SUITE, withCurrentNames } from "../core/suiteNames";
 import { tp } from "../core/i18nPanels";
+import { ST, fmt } from "../core/i18nStudio";
 import {
   angleToSliceIndex,
+  barDistance,
   describeAnnularSector,
   describeArcStroke,
+  FAN_DEPTH,
+  FAN_GAP,
+  fanSpanDeg,
   getRadii,
+  placeWheel,
   pointToClockAngleDeg,
   polarToCartesian,
   resolveRadialHit,
   sliceCenterAngleDeg,
+  SLIDER_HALF_SPAN,
   type RadialHitResult,
 } from "../core/wheelGeometry";
-import { renderStyledWheelRing } from "../core/wheelSkins";
+import { fitRing, useTextMetrics } from "../core/textMetrics";
+import { renderStyledWheelRing, SliceContent } from "../core/wheelSkins";
 import { MiniToolsModal, safeEvaluateMath } from "./MiniToolsModal";
 
 interface SubWheelLevel {
@@ -148,11 +157,27 @@ function resolveEffectiveRings(
   };
 }
 
+const SELECTION_PILL_HEIGHT = 30;
+
+/** Same as barDistance("down"), kept on the screen when the wheel is close to its bottom. */
+function selectionPillDistance(
+  outerRadius: number,
+  scale: number,
+  openFan: { slice: WheelSlice | null | undefined; angleDeg: number } | null,
+  centerY: number
+): number {
+  const lowest = window.innerHeight - centerY - SELECTION_PILL_HEIGHT - 8;
+  const atWheel = barDistance("down", outerRadius, scale, null);
+  return Math.max(atWheel, Math.min(lowest, barDistance("down", outerRadius, scale, openFan)));
+}
+
 interface ActiveSession {
   rawCursorX: number;
   rawCursorY: number;
   centerX: number;
   centerY: number;
+  /** Scale of this opening: the user's, or less on a screen too small for the wheel. */
+  scale: number;
   openedAtPerf: number;
   openedAtNativeTs: number;
   profile: OverlayOpenPayload["profile"];
@@ -171,6 +196,7 @@ interface OmniCandidate {
 }
 
 export const RadialOverlayWindow: React.FC = () => {
+  useTextMetrics();
   const [config, setConfig] = useState<KaonaWheelConfig | null>(null);
   const [systemLocale, setSystemLocale] = useState<string>("en");
   const [session, setSession] = useState<ActiveSession | null>(null);
@@ -295,6 +321,10 @@ export const RadialOverlayWindow: React.FC = () => {
     () => resolveLocale(config?.settings.language, systemLocale),
     [config?.settings.language, systemLocale]
   );
+
+  // Read by the event listeners, which are set up once.
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
 
   useEffect(() => {
     applyDocumentLocale(locale);
@@ -626,6 +656,11 @@ export const RadialOverlayWindow: React.FC = () => {
     return () => window.removeEventListener("pointerup", onWinUp);
   }, [dragSource]);
 
+  // The wheel appears: its sound, once per opening (the search opened directly has the sound of a panel).
+  useEffect(() => {
+    if (isVisible && !omniOpenRef.current) haptics.wheelOpen();
+  }, [isVisible]);
+
   const openOmniSearch = useCallback(() => {
     if (revealTimerRef.current !== null) {
       window.clearTimeout(revealTimerRef.current);
@@ -778,7 +813,7 @@ export const RadialOverlayWindow: React.FC = () => {
       lPush: { ring: 1 | 2; sliceIndex: number } | null,
       bRing1: number | null
     ) => {
-      const scale = configRef.current?.settings.wheelScale || 1.0;
+      const scale = sess.scale;
       const skin: WheelSkinId = configRef.current?.settings.wheelSkin || "kaona_glass";
       const ringMode: WheelRingMode = configRef.current?.settings.wheelRingMode || "paged_single";
       const topSub =
@@ -1022,11 +1057,28 @@ export const RadialOverlayWindow: React.FC = () => {
         setDragTargetIdx(null);
         setSubWheelStack([]);
 
+        const openSettings = configRef.current?.settings;
+        const dual = openSettings?.wheelRingMode === "dual";
+        const place = placeWheel(
+          payload.view || { width: window.innerWidth, height: window.innerHeight },
+          { x: payload.centerX, y: payload.centerY },
+          {
+            scale: openSettings?.wheelScale || 1.0,
+            skin: openSettings?.wheelSkin || "kaona_glass",
+            pages: [
+              payload.ring1 || [],
+              ...(openSettings?.wheelRingMode === "single" || dual ? [] : [payload.ring2 || []]),
+              payload.dropSlices || [],
+              payload.selectionHint?.slices || [],
+            ],
+            ring2: dual ? payload.ring2 || [] : [],
+          }
+        );
+
         const nextSession: ActiveSession = {
           rawCursorX: payload.rawCursorX,
           rawCursorY: payload.rawCursorY,
-          centerX: payload.centerX,
-          centerY: payload.centerY,
+          ...place,
           openedAtPerf: performance.now(),
           openedAtNativeTs: payload.ts || 0,
           profile: payload.profile,
@@ -1206,7 +1258,7 @@ export const RadialOverlayWindow: React.FC = () => {
         (pt) => {
           if (omniOpenRef.current || lockedRef.current) return;
           if (sessionRef.current) {
-            const scaleVal = configRef.current?.settings.wheelScale || 1.0;
+            const scaleVal = sessionRef.current.scale;
             const rawDx =
               typeof pt.dx === "number"
                 ? pt.dx
@@ -1221,7 +1273,7 @@ export const RadialOverlayWindow: React.FC = () => {
             let dy = rawDy - virtualOriginOffsetRef.current.dy;
             const moved = Math.hypot(dx, dy);
             const rawMoved = Math.hypot(rawDx, rawDy);
-            const maxRad = 320 * scaleVal;
+            const maxRad = 350 * scaleVal;
             if (moved > maxRad) {
               const ratio = maxRad / moved;
               dx *= ratio;
@@ -1260,7 +1312,7 @@ export const RadialOverlayWindow: React.FC = () => {
           const cfg = configRef.current;
           if (!sess || !cfg) return;
 
-          const curScale = cfg.settings.wheelScale || 1.0;
+          const curScale = sess.scale;
           const curSkin: WheelSkinId = cfg.settings.wheelSkin || "kaona_glass";
           const curRingMode: WheelRingMode = cfg.settings.wheelRingMode || "paged_single";
           const topSub =
@@ -1274,7 +1326,7 @@ export const RadialOverlayWindow: React.FC = () => {
             magicSlices: magicSelectionHintRef.current?.slices,
             subWheelTop: topSub,
           });
-          const curRadii = getRadii(curScale, eff.ring2.length > 0, curSkin);
+          const curRadii = getRadii(curScale, eff.ring2.length > 0, curSkin, eff.ring1.length);
           const outerWheelR = eff.ring2.length > 0 ? curRadii.ring2Outer : curRadii.ring1Outer;
 
           const rawDx = typeof pt.dx === "number" ? pt.dx : relOffsetRef.current.dx;
@@ -1283,12 +1335,20 @@ export const RadialOverlayWindow: React.FC = () => {
           const dy = rawDy - virtualOriginOffsetRef.current.dy;
           const dist = Math.hypot(dx, dy);
 
+          // The buttons above and the selection below are farther out while a fan is open there.
+          const fanAt =
+            lockedPushRef.current ||
+            (bloomedRing1Ref.current !== null ? { ring: 1 as const, sliceIndex: bloomedRing1Ref.current } : null);
+          const fanRing = fanAt?.ring === 2 ? eff.ring2 : eff.ring1;
+          const openFan = fanAt && {
+            slice: fanRing[fanAt.sliceIndex],
+            angleDeg: sliceCenterAngleDeg(fanAt.sliceIndex, fanRing.length),
+          };
+          const topBarAt = barDistance("up", outerWheelR, curScale, openFan);
+          const selectionAt = selectionPillDistance(outerWheelR, curScale, openFan, sess.centerY);
+
           // 1. Top outer Omni-Search pill click
-          if (
-            Math.abs(dx) <= 68 * curScale &&
-            dy <= -(outerWheelR + 6) &&
-            dy >= -(outerWheelR + 48)
-          ) {
+          if (Math.abs(dx) <= 68 * curScale && dy <= -(topBarAt - 4) && dy >= -(topBarAt + 38)) {
             clickedInSessionRef.current = true;
             openOmniSearch();
             return;
@@ -1299,8 +1359,8 @@ export const RadialOverlayWindow: React.FC = () => {
             !dropModeRef.current &&
             magicSelectionHintRef.current?.slices?.length &&
             Math.abs(dx) <= 150 * curScale &&
-            dy >= outerWheelR + 8 &&
-            dy <= outerWheelR + 52
+            dy >= selectionAt - 6 &&
+            dy <= selectionAt + 38
           ) {
             clickedInSessionRef.current = true;
             const nextMagic = !magicRingActiveRef.current;
@@ -1426,9 +1486,10 @@ export const RadialOverlayWindow: React.FC = () => {
             }
           );
           const curRadii = getRadii(
-            s.wheelScale || 1.0,
+            sess.scale,
             eff.ring2.length > 0,
-            s.wheelSkin || "kaona_glass"
+            s.wheelSkin || "kaona_glass",
+            eff.ring1.length
           );
 
           // If user already left-clicked inside the Hub while holding Thumb,
@@ -1474,7 +1535,7 @@ export const RadialOverlayWindow: React.FC = () => {
           if (!inSubWheel && elapsedMs <= maxTapMs && rawDist <= maxTapPx) {
             const tapMode = s.tapBehavior || (s.tapToLockEnabled ? "lock_wheel" : "none");
             if (tapMode === "custom_action" && s.tapAction) {
-              const cleanLabel = (s.tapActionLabel || "Kaona Flow").split("(")[0].trim();
+              const cleanLabel = withCurrentNames(s.tapActionLabel || SUITE.voice).split("(")[0].trim();
               setFlickBadge({
                 label: cleanLabel,
                 icon: s.tapAction.type === "kaona_speech" ? "Mic" : "Zap",
@@ -1871,7 +1932,7 @@ export const RadialOverlayWindow: React.FC = () => {
       }),
       wheelBridge.onEvent<boolean>("system:keepAwake", (awake) => {
         setFlickBadge({
-          label: awake ? "Keep-Awake ON" : "Keep-Awake OFF",
+          label: ST(localeRef.current, awake ? "ui.awakeOn" : "ui.awakeOff"),
           icon: "Zap",
           x: window.innerWidth / 2,
           y: 90,
@@ -1889,7 +1950,7 @@ export const RadialOverlayWindow: React.FC = () => {
                 ? `SunsetScreen ON · ${st.brightness}%`
                 : "SunsetScreen OFF"
               : st.action === "cinema_dimmer"
-              ? `Cinema Focus · ${st.brightness}%`
+              ? `${ST(localeRef.current, "ui.cinemaFocus")} · ${st.brightness}%`
               : `SunsetScreen · ${st.brightness}%`;
           setFlickBadge({
             label: msg,
@@ -2055,8 +2116,8 @@ export const RadialOverlayWindow: React.FC = () => {
       const portNum = Number(killMatch[1]);
       out.push({
         id: `omni_kill_${portNum}`,
-        label: `Kill Process on Port :${portNum}`,
-        subtitle: "Dev Network · Instant Terminate",
+        label: fmt(ST(locale, "omni.killPort"), portNum),
+        subtitle: "",
         icon: "TerminalSquare",
         run: async () => {
           closeAll();
@@ -2076,7 +2137,7 @@ export const RadialOverlayWindow: React.FC = () => {
         out.push({
           id: "omni_math",
           label: `= ${mathRes}`,
-          subtitle: "Copy result to clipboard",
+          subtitle: ST(locale, "omni.copyResult"),
           icon: "Calculator",
           run: () => {
             navigator.clipboard?.writeText(mathRes).catch(() => {});
@@ -2105,7 +2166,7 @@ export const RadialOverlayWindow: React.FC = () => {
         out.push({
           id: `win_${winIt.id}`,
           label: winIt.label,
-          subtitle: "Focus Open Window",
+          subtitle: ST(locale, "omni.openWindow"),
           icon: winIt.icon || "AppWindow",
           customIconUrl: winIt.customIconUrl,
           run: () => triggerWheelAction(winIt.action),
@@ -2134,11 +2195,11 @@ export const RadialOverlayWindow: React.FC = () => {
 
     // 6. Macros
     for (const m of config?.macros || []) {
-      if (matchAll(`${m.name} ${m.description || ""} macro`)) {
+      if (matchAll(`${m.name} ${trText(locale, m.name)} ${m.description || ""} macro`)) {
         out.push({
           id: `mac_${m.id}`,
-          label: m.name,
-          subtitle: "Studio Macro",
+          label: trText(locale, m.name),
+          subtitle: "Macro",
           icon: "Zap",
           run: () => triggerWheelAction({ type: "macro", macroId: m.id }),
         });
@@ -2159,7 +2220,7 @@ export const RadialOverlayWindow: React.FC = () => {
     []
   );
 
-  const scale = config?.settings.wheelScale || 1.0;
+  const scale = session?.scale || 1.0;
   const skin: WheelSkinId = config?.settings.wheelSkin || "kaona_glass";
   const ringMode: WheelRingMode = config?.settings.wheelRingMode || "paged_single";
 
@@ -2378,7 +2439,7 @@ export const RadialOverlayWindow: React.FC = () => {
   if (!session || !isVisible) return null;
 
   const hasRing2 = effRings.ring2.length > 0;
-  const radii = getRadii(scale, hasRing2, skin);
+  const radii = getRadii(scale, hasRing2, skin, effRings.ring1.length);
   const outerWheelRadius = hasRing2 ? radii.ring2Outer : radii.ring1Outer;
   const svgSize = radii.pushPastOuter * 2 + 80;
   const svgHalf = svgSize / 2;
@@ -2403,6 +2464,8 @@ export const RadialOverlayWindow: React.FC = () => {
       : bloomedRing1Slice !== null
       ? sliceCenterAngleDeg(bloomedRing1Slice, effRings.ring1.length)
       : 0;
+
+  const openFan = activePushSlice && !wheelEditMode ? { slice: activePushSlice, angleDeg: activePushAngle } : null;
 
   const effRing1Logical: 1 | 2 = effRings.isPagedPage2 ? 2 : 1;
 
@@ -2429,6 +2492,7 @@ export const RadialOverlayWindow: React.FC = () => {
       : -1;
 
   const hubCompact = skin === "compact_zen";
+  const hubBase = getRadii(1, hasRing2, skin).hubRadius;
 
   const draggedSummaryLabel = (() => {
     if (draggedFiles.length === 0) {
@@ -2627,6 +2691,7 @@ export const RadialOverlayWindow: React.FC = () => {
             skin,
             locale,
             isOuterRing: false,
+            otherRingCount: effRings.ring2.length,
             sizeScale: scale,
             selectedIdx: selectedRing1Idx,
             bloomedIdx: wheelEditMode ? null : bloomedRing1Slice,
@@ -2710,6 +2775,7 @@ export const RadialOverlayWindow: React.FC = () => {
               skin,
               locale,
               isOuterRing: true,
+              otherRingCount: effRings.ring1.length,
               dimmed: bloomedRing1Slice !== null && !wheelEditMode,
               sizeScale: scale,
               selectedIdx: selectedRing2Idx,
@@ -2763,11 +2829,25 @@ export const RadialOverlayWindow: React.FC = () => {
             activePushSlice?.pushPast?.mode === "sub_fan" &&
             (() => {
               const items = activePushSlice.pushPast.items;
-              const totalSpan = Math.min(130, items.length * 26);
+              const totalSpan = fanSpanDeg(items.length);
               const startBase = activePushAngle - totalSpan / 2;
               const itemStep = totalSpan / Math.max(1, items.length);
-              const fanInner = (hasRing2 ? radii.ring2Outer : radii.ring1Outer) + 10;
-              const fanOuter = fanInner + 58;
+              const fanInner = (hasRing2 ? radii.ring2Outer : radii.ring1Outer) + FAN_GAP * scale;
+              const fanOuter = fanInner + FAN_DEPTH * scale;
+              const fanIcon = Math.round(15 * scale);
+              const fanFits = fitRing(
+                items.map((sub, sIdx) => ({
+                  text: trText(locale, sub.label) || "",
+                  shape: {
+                    innerR: fanInner,
+                    outerR: fanOuter,
+                    midDeg: startBase + (sIdx + 0.5) * itemStep,
+                    spanDeg: itemStep - 1.5,
+                    padding: 3 * scale,
+                  },
+                })),
+                { iconSize: fanIcon, fontSizes: [10 * scale, 9.5 * scale, 9 * scale], maxLines: 3 }
+              );
 
               return items.map((sub, sIdx) => {
                 const sStart = startBase + sIdx * itemStep;
@@ -2783,7 +2863,7 @@ export const RadialOverlayWindow: React.FC = () => {
                   sEnd,
                   1.5
                 );
-                const subPos = polarToCartesian(svgHalf, svgHalf, (fanInner + fanOuter) * 0.5, sMid);
+                const subPos = polarToCartesian(svgHalf, svgHalf, fanFits[sIdx].radius, sMid);
 
                 return (
                   <g
@@ -2799,26 +2879,27 @@ export const RadialOverlayWindow: React.FC = () => {
                       stroke={subHovered ? "var(--k-accent)" : "var(--k-line-strong)"}
                       strokeWidth={subHovered ? 1.6 : 1}
                     />
-                    <foreignObject
-                      x={subPos.x - 36}
-                      y={subPos.y - 20}
-                      width={72}
-                      height={40}
-                      className="pointer-events-none"
-                    >
-                      <div className="w-full h-full flex flex-col items-center justify-center text-center">
-                        <div className={subHovered ? "text-[var(--k-accent)]" : "text-[var(--k-fg)]"}>
-                          {safeIconSrc(sub.customIconUrl) ? (
-                            <img src={safeIconSrc(sub.customIconUrl)} alt="" className="w-4 h-4 object-contain" />
-                          ) : (
-                            <KaonaIcon name={sub.icon} size={14} />
-                          )}
-                        </div>
-                        <span dir="auto" className="mt-0.5 text-[9.5px] font-medium text-[var(--k-fg)] max-w-[68px] truncate">
-                          {trText(locale, sub.label)}
-                        </span>
-                      </div>
-                    </foreignObject>
+                    <SliceContent
+                      x={subPos.x}
+                      y={subPos.y}
+                      iconSize={fanIcon}
+                      icon={
+                        safeIconSrc(sub.customIconUrl) ? (
+                          <img
+                            src={safeIconSrc(sub.customIconUrl)}
+                            alt=""
+                            style={{ width: fanIcon, height: fanIcon }}
+                            className="object-contain"
+                          />
+                        ) : (
+                          <KaonaIcon name={sub.icon} size={fanIcon} />
+                        )
+                      }
+                      lines={fanFits[sIdx].lines}
+                      fontSize={fanFits[sIdx].fontSize}
+                      iconClass={subHovered ? "text-[var(--k-accent)]" : "text-[var(--k-fg)]"}
+                      textClass="text-[var(--k-fg)]"
+                    />
                   </g>
                 );
               });
@@ -2838,9 +2919,9 @@ export const RadialOverlayWindow: React.FC = () => {
                   ? brightness
                   : hit?.arcPercent ?? 50;
 
-              const arcR = (hasRing2 ? radii.ring2Outer : radii.ring1Outer) + 34;
-              const startA = activePushAngle - 58;
-              const endA = activePushAngle + 58;
+              const arcR = (hasRing2 ? radii.ring2Outer : radii.ring1Outer) + 34 * scale;
+              const startA = activePushAngle - SLIDER_HALF_SPAN;
+              const endA = activePushAngle + SLIDER_HALF_SPAN;
               const isBottomArc = activePushAngle > 110 && activePushAngle < 250;
               const valA = isBottomArc
                 ? endA - (currentPct / 100) * 116
@@ -2942,7 +3023,7 @@ export const RadialOverlayWindow: React.FC = () => {
         <div
           className="absolute left-1/2 -translate-x-1/2 flex items-center gap-1.5 whitespace-nowrap"
           style={{
-            top: svgHalf - outerWheelRadius - 36,
+            top: svgHalf - barDistance("up", outerWheelRadius, scale, openFan) - 26,
           }}
         >
           {activeSubWheel && (
@@ -2953,11 +3034,11 @@ export const RadialOverlayWindow: React.FC = () => {
                 e.stopPropagation();
                 popSubWheel();
               }}
-              className="px-2.5 py-1 rounded-full border border-[var(--k-accent)]/60 hover:border-[var(--k-accent)] shadow-md flex items-center gap-1 text-[10px] font-medium text-[var(--k-accent)] transition cursor-pointer"
+              className="px-2.5 py-1 rounded-full border border-[var(--k-accent)]/60 hover:border-[var(--k-accent)] shadow-md flex items-center gap-1 text-[11px] font-medium text-[var(--k-accent)] h-[26px] transition cursor-pointer"
               style={{ backgroundColor: "var(--k-wheel-hub)" }}
               title="Backspace"
             >
-              <KaonaIcon name="ArrowLeft" size={10} className="shrink-0" />
+              <KaonaIcon name="ArrowLeft" size={12} className="shrink-0" />
               <span>{tp(locale, "wheel.backToParent")}</span>
             </button>
           )}
@@ -2969,14 +3050,14 @@ export const RadialOverlayWindow: React.FC = () => {
               e.stopPropagation();
               openOmniSearch();
             }}
-            className="px-2.5 py-1 rounded-full border border-[var(--k-line)] hover:border-[var(--k-accent)] shadow-md flex items-center gap-1.5 text-[10px] text-[var(--k-dim)] hover:text-[var(--k-fg)] transition cursor-pointer"
+            className="px-2.5 py-1 rounded-full border border-[var(--k-line)] hover:border-[var(--k-accent)] shadow-md flex items-center gap-1.5 text-[11px] text-[var(--k-dim)] hover:text-[var(--k-fg)] h-[26px] transition cursor-pointer"
             style={{ backgroundColor: "var(--k-wheel-hub)" }}
             title={t(locale, "overlay.omniPill")}
           >
-            <KaonaIcon name="Search" size={10} className="text-[var(--k-accent)] shrink-0" />
-            <span className="font-mono">{tp(locale, "wheel.spaceKey")}</span>
+            <KaonaIcon name="Search" size={12} className="text-[var(--k-accent)] shrink-0" />
+            <span className="font-medium">{tp(locale, "wheel.spaceKey")}</span>
             {ringMode === "paged_single" && session.ring2.length > 0 && !activeSubWheel && (
-              <span className="pl-1 border-l border-[var(--k-line)] text-[var(--k-accent)] font-mono">
+              <span className="pl-1 border-l border-[var(--k-line)] text-[var(--k-accent)] font-medium">
                 {effRings.isPagedPage2 ? "2/2" : "1/2"}
               </span>
             )}
@@ -3007,7 +3088,7 @@ export const RadialOverlayWindow: React.FC = () => {
                   }
                 });
               }}
-              className={`px-2 py-1 rounded-full border shadow-md flex items-center gap-1 text-[10px] transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-full border shadow-md flex items-center gap-1 text-[11px] h-[26px] transition cursor-pointer ${
                 magicRingActive
                   ? "border-[var(--k-accent)] text-[var(--k-accent)]"
                   : "border-[var(--k-line)] hover:border-[var(--k-accent)] text-[var(--k-dim)] hover:text-[var(--k-fg)]"
@@ -3015,8 +3096,8 @@ export const RadialOverlayWindow: React.FC = () => {
               style={{ backgroundColor: "var(--k-wheel-hub)" }}
               title={tp(locale, "wheel.captureSelectionHint")}
             >
-              <KaonaIcon name="Sparkles" size={10} className="text-[var(--k-accent)] shrink-0" />
-              <span className="font-mono">Tab</span>
+              <KaonaIcon name="Sparkles" size={12} className="text-[var(--k-accent)] shrink-0" />
+              <span className="font-medium">Tab</span>
             </button>
           )}
 
@@ -3028,7 +3109,7 @@ export const RadialOverlayWindow: React.FC = () => {
                 e.stopPropagation();
                 toggleWheelEditMode();
               }}
-              className={`px-2.5 py-1 rounded-full border shadow-md flex items-center gap-1 text-[10px] transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-full border shadow-md flex items-center gap-1 text-[11px] h-[26px] transition cursor-pointer ${
                 wheelEditMode
                   ? "border-[var(--k-accent)] text-[var(--k-accent)] font-semibold"
                   : "border-[var(--k-line)] hover:border-[var(--k-accent)] text-[var(--k-dim)] hover:text-[var(--k-fg)]"
@@ -3036,7 +3117,7 @@ export const RadialOverlayWindow: React.FC = () => {
               style={{ backgroundColor: "var(--k-wheel-hub)" }}
               title={`${tp(locale, "wheel.editModeBtn")} (E)`}
             >
-              <KaonaIcon name="Pencil" size={10} className="text-[var(--k-accent)] shrink-0" />
+              <KaonaIcon name="Pencil" size={12} className="text-[var(--k-accent)] shrink-0" />
               <span>
                 {wheelEditMode ? tp(locale, "wheel.editModeActive") : tp(locale, "wheel.editModeBtn")}
               </span>
@@ -3048,10 +3129,12 @@ export const RadialOverlayWindow: React.FC = () => {
         <div
           className="absolute rounded-full overflow-hidden flex flex-col items-center justify-between px-2 py-2.5 text-center border border-[var(--k-line-strong)] shadow-xl"
           style={{
-            left: svgHalf - radii.hubRadius,
-            top: svgHalf - radii.hubRadius,
-            width: radii.hubRadius * 2,
-            height: radii.hubRadius * 2,
+            // Drawn at its size for scale 1, then scaled as a whole: the texts follow the wheel.
+            left: svgHalf - hubBase,
+            top: svgHalf - hubBase,
+            width: hubBase * 2,
+            height: hubBase * 2,
+            transform: `scale(${radii.hubRadius / hubBase})`,
             backgroundColor: "var(--k-wheel-hub)",
           }}
         >
@@ -3081,49 +3164,49 @@ export const RadialOverlayWindow: React.FC = () => {
 
           {/* Top Status Slot: Only shown for transient modes (Sub-Wheel, Edit, Drop2Wheel, Magic Ring, Pomodoro, Page 2) */}
           {activeSubWheel ? (
-            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[92px]">
+            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[84px]">
               <KaonaIcon
                 name={activeSubWheel.icon || "FolderOpen"}
                 size={9.5}
                 className="text-[var(--k-accent)] shrink-0"
               />
-              <span className="text-[9px] font-mono font-semibold text-[var(--k-accent)] truncate">
+              <span className="text-[10px] font-semibold text-[var(--k-accent)] truncate">
                 {trText(locale, activeSubWheel.label)}
               </span>
             </div>
           ) : wheelEditMode ? (
-            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[92px]">
+            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[84px]">
               <KaonaIcon name="Pencil" size={9.5} className="text-[var(--k-accent)] shrink-0" />
-              <span className="text-[9px] font-mono font-semibold text-[var(--k-accent)] truncate">
+              <span className="text-[10px] font-semibold text-[var(--k-accent)] truncate">
                 {tp(locale, "wheel.editModeBtn")}
               </span>
             </div>
           ) : dropMode ? (
-            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[88px]">
+            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[84px]">
               <KaonaIcon name="FolderPlus" size={9.5} className="text-[var(--k-accent)] shrink-0" />
-              <span className="text-[9px] font-mono font-semibold text-[var(--k-accent)] truncate">
-                Drop2Wheel
+              <span className="text-[10px] font-semibold text-[var(--k-accent)] truncate">
+                {ST(locale, "ui.dropHere")}
               </span>
             </div>
           ) : magicRingActive ? (
-            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[88px]">
+            <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[84px]">
               <KaonaIcon name="Sparkles" size={9.5} className="text-[var(--k-accent)] shrink-0" />
-              <span className="text-[9px] font-mono font-semibold text-[var(--k-accent)] truncate">
+              <span className="text-[10px] font-semibold text-[var(--k-accent)] truncate">
                 {tp(locale, "wheel.selectionBadge")}
               </span>
             </div>
           ) : pomodoro.running ? (
             <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[82px]">
               <KaonaIcon name="Timer" size={10} className="text-[var(--k-accent)] shrink-0" />
-              <span className="text-[9.5px] font-mono font-semibold text-[var(--k-accent)]">
+              <span className="text-[10px] font-semibold tabular-nums text-[var(--k-accent)]">
                 {formatMmSs(pomodoro.remainingSec)}
               </span>
             </div>
           ) : effRings.isPagedPage2 ? (
             <div className="relative z-10 flex items-center justify-center gap-1 pt-0.5 max-w-[82px]">
               <KaonaIcon name="Layers" size={9.5} className="text-[var(--k-accent)] shrink-0" />
-              <span className="text-[9px] font-mono font-semibold text-[var(--k-accent)] truncate">
-                Page 2
+              <span className="text-[10px] font-semibold text-[var(--k-accent)] truncate">
+                {ST(locale, "omni.page2")}
               </span>
             </div>
           ) : (
@@ -3135,7 +3218,14 @@ export const RadialOverlayWindow: React.FC = () => {
             <div className="relative z-10 flex flex-col items-center justify-center px-1">
               {hit.zone === "push_past" && hit.slice.pushPast?.mode === "arc_slider" ? (
                 <>
-                  <span className="text-base font-mono font-semibold text-[var(--k-accent)] leading-none">
+                  <span
+                    dir="auto"
+                    className={
+                      ["volume", "app_volume", "brightness"].includes(hit.slice.pushPast.sliderKind || "")
+                        ? "text-base font-mono font-semibold text-[var(--k-accent)] leading-none"
+                        : "kw-hub-name"
+                    }
+                  >
                     {hit.slice.pushPast.sliderKind === "volume"
                       ? `${audio.volume}%`
                       : hit.slice.pushPast.sliderKind === "app_volume"
@@ -3143,15 +3233,15 @@ export const RadialOverlayWindow: React.FC = () => {
                       : hit.slice.pushPast.sliderKind === "brightness"
                       ? `${brightness}%`
                       : hit.slice.pushPast.sliderKind === "jog_timeline"
-                      ? "JOG"
+                      ? ST(locale, "sl.timeline")
                       : hit.slice.pushPast.sliderKind === "jog_brush"
-                      ? "BRUSH"
+                      ? ST(locale, "sl.brush")
                       : hit.slice.pushPast.sliderKind === "jog_zoom"
-                      ? "ZOOM"
-                      : "Scrub"}
+                      ? ST(locale, "sl.zoom")
+                      : ST(locale, "sl.track")}
                   </span>
                   {!hubCompact && (
-                    <span dir="auto" className="text-[9px] text-[var(--k-muted)] mt-0.5 truncate max-w-[106px]">
+                    <span dir="auto" className="kw-hub-note text-[var(--k-muted)]">
                       {trText(locale, hit.slice.pushPast.label)}
                     </span>
                   )}
@@ -3160,11 +3250,11 @@ export const RadialOverlayWindow: React.FC = () => {
                 hit.slice.pushPast?.mode === "sub_fan" &&
                 hit.subSliceIndex >= 0 ? (
                 <>
-                  <span dir="auto" className="text-[10.5px] font-semibold text-[var(--k-fg)] leading-tight max-w-[108px] truncate">
+                  <span dir="auto" className={`kw-hub-name${hubCompact ? " is-compact" : ""}`}>
                     {trText(locale, hit.slice.pushPast.items[hit.subSliceIndex]?.label)}
                   </span>
                   {!hubCompact && (
-                    <span className="text-[8.5px] text-[var(--k-accent)] mt-0.5">
+                    <span className="kw-hub-note text-[var(--k-accent)]">
                       {t(locale, "overlay.subAction")}
                     </span>
                   )}
@@ -3173,17 +3263,16 @@ export const RadialOverlayWindow: React.FC = () => {
                 <>
                   <span
                     dir="auto"
-                    className={`font-semibold text-[var(--k-fg)] leading-tight truncate ${
-                      hubCompact ? "text-[9.5px] max-w-[78px]" : "text-[11px] max-w-[112px]"
-                    }`}
+                    className={`kw-hub-name${hubCompact ? " is-compact" : ""}`}
                   >
                     {trText(locale, hit.slice.label)}
                   </span>
                   {!hubCompact && (
-                    <span dir="auto" className="text-[8.5px] text-[var(--k-dim)] mt-0.5 max-w-[106px] truncate">
+                    <span dir="auto" className="kw-hub-note">
                       {hit.slice.action.type === "sub_wheel"
                         ? tp(locale, "wheel.openSubWheel")
-                        : trText(locale, hit.slice.subtitle) ||
+                        : // The separator stays at the end of the line, never at the start of the next one.
+                          trText(locale, hit.slice.subtitle).replaceAll(" · ", "\u00a0· ") ||
                           `${t(locale, "overlay.ring")} ${effRings.isPagedPage2 ? 2 : hit.activeRing}`}
                     </span>
                   )}
@@ -3207,14 +3296,12 @@ export const RadialOverlayWindow: React.FC = () => {
             <div className="relative z-10 flex flex-col items-center justify-center px-1 w-full">
               <div
                 dir="auto"
-                className={`font-medium text-[var(--k-fg)] truncate ${
-                  hubCompact ? "text-[9px] max-w-[78px]" : "text-[10px] max-w-[110px]"
-                }`}
+                className={`kw-hub-name${hubCompact ? " is-compact" : ""}`}
               >
                 {draggedSummaryLabel}
               </div>
               {!hubCompact && (
-                <div className="text-[8px] text-[var(--k-accent)] mt-0.5 truncate max-w-[104px]">
+                <div className="kw-hub-note text-[var(--k-accent)]">
                   {tp(locale, "wheel.dropHereShelf")}
                 </div>
               )}
@@ -3225,25 +3312,23 @@ export const RadialOverlayWindow: React.FC = () => {
                 <>
                   <div
                     dir="auto"
-                    className={`font-medium text-[var(--k-fg)] truncate ${
-                      hubCompact ? "text-[9px] max-w-[78px]" : "text-[10px] max-w-[110px]"
-                    }`}
+                    className={`kw-hub-name${hubCompact ? " is-compact" : ""}`}
                   >
                     {media.title}
                   </div>
                   {!hubCompact && (
-                    <div dir="auto" className="text-[8.5px] text-[var(--k-dim)] max-w-[102px] truncate">
+                    <div dir="auto" className="kw-hub-note">
                       {media.artist || t(locale, "overlay.playing")}
                     </div>
                   )}
                 </>
               ) : (
                 <>
-                  <div dir="auto" className="text-[10px] font-medium text-[var(--k-muted)]">
+                  <div dir="auto" className="text-[12px] font-medium tabular-nums text-[var(--k-muted)]">
                     Vol. {audio.muted ? t(locale, "overlay.muted") : `${audio.volume} %`}
                   </div>
                   {!hubCompact && (
-                    <div className="text-[8px] text-[var(--k-dim)] mt-0.5 truncate max-w-[104px]">
+                    <div dir="auto" className="kw-hub-note">
                       {isLocked ? t(locale, "overlay.lockedHint") : t(locale, "overlay.cancelCenter")}
                     </div>
                   )}
@@ -3312,7 +3397,7 @@ export const RadialOverlayWindow: React.FC = () => {
                 : "border-[var(--k-line-strong)] hover:border-[var(--k-accent)]"
             }`}
             style={{
-              top: svgHalf + (hasRing2 ? radii.ring2Outer : radii.ring1Outer) + 14,
+              top: svgHalf + selectionPillDistance(outerWheelRadius, scale, openFan, session.centerY),
               backgroundColor: "var(--k-wheel-hub)",
             }}
           >

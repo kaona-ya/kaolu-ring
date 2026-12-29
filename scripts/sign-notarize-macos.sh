@@ -1,14 +1,14 @@
 #!/bin/bash
-# Signs "Kaona Wheel.app" with the Developer ID of the keychain under the hardened runtime,
+# Signs "Kaolu Ring.app" with the Developer ID of the keychain under the hardened runtime,
 # notarizes it with Apple and staples the ticket, then rebuilds the zip.
 #
 # Run it from the Mac's Terminal (the keychain refuses codesign over SSH):
-#   bash scripts/sign-notarize-macos.sh "release/mac/Kaona Wheel.app"
+#   bash scripts/sign-notarize-macos.sh "release/mac/Kaolu Ring.app"
 # Notarization alone (no keychain needed, works over SSH), on an app already
 # signed with the hardened runtime:
-#   bash scripts/sign-notarize-macos.sh "release/mac/Kaona Wheel.app" --notarize-only
+#   bash scripts/sign-notarize-macos.sh "release/mac/Kaolu Ring.app" --notarize-only
 # Signature alone (used by build-macos-app.sh; fails over SSH, see above):
-#   bash scripts/sign-notarize-macos.sh "release/mac/Kaona Wheel.app" --sign-only
+#   bash scripts/sign-notarize-macos.sh "release/mac/Kaolu Ring.app" --sign-only
 #
 # Notarization uses an App Store Connect API key, from the environment only (no default):
 #   ASC_KEY_ID                        key id
@@ -20,7 +20,7 @@ set -euo pipefail
 APP="${1:-}"
 MODE="${2:-}"
 if [ -z "$APP" ] || [ ! -d "$APP" ]; then
-  echo "Usage: bash scripts/sign-notarize-macos.sh \"<chemin>/Kaona Wheel.app\" [--notarize-only | --sign-only]"
+  echo "Usage: bash scripts/sign-notarize-macos.sh \"<chemin>/Kaolu Ring.app\" [--notarize-only | --sign-only]"
   exit 2
 fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,7 +28,7 @@ ENT="$ROOT/build/entitlements.mac.plist"
 APP="$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"
 OUT="$(dirname "$APP")"
 VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
-ZIP="$OUT/Kaona-Wheel-${VERSION}-macOS.zip"
+ZIP="$OUT/Kaolu-Ring-${VERSION}-macOS.zip"
 
 # Deepest paths first: a bundle is only signed once everything inside it is.
 deepest_first() { awk -F/ '{ print NF "\t" $0 }' | sort -rn | cut -f2-; }

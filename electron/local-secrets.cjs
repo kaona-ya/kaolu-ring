@@ -1,4 +1,4 @@
-// Encrypted-at-rest JSON files (Kaona ID session, clipboard history, clipboard images).
+// Encrypted-at-rest JSON files (Kaolu Account session, clipboard history, clipboard images).
 //
 // Uses Electron's safeStorage, injected by the caller so this module stays
 // loadable from scripts/check.mts. What it protects, per Electron's own docs:
@@ -14,8 +14,10 @@
 // calls. The synchronous calls remain only as a fallback for a safeStorage
 // object that lacks the async methods (tests).
 //
-// When encryption is unavailable, data is written in clear as before, with
-// owner-only permissions where the OS supports them.
+// When encryption is unavailable, the clipboard history and images are written
+// in clear, with owner-only permissions where the OS supports them. The Kaolu Account
+// session is never written in clear (writeSealedOnlyJsonFile): it stays in
+// memory until the app quits.
 
 const fs = require("node:fs");
 
@@ -95,15 +97,20 @@ async function openJson(raw, safeStorage) {
 const DELETE = Symbol("delete");
 const writeQueues = new Map(); // filePath -> { next, hasNext, running }
 
+async function removeFile(filePath) {
+  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+}
+
 async function drainQueue(filePath, q, safeStorage) {
   try {
     while (q.hasNext) {
       const next = q.next;
+      const sealedOnly = q.sealedOnly;
       q.hasNext = false;
       q.next = null;
       try {
-        if (next === DELETE) {
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        if (next === DELETE || (sealedOnly && !(await canEncrypt(safeStorage)))) {
+          await removeFile(filePath);
         } else {
           fs.writeFileSync(filePath, await sealText(next, safeStorage), { encoding: "utf8", mode: 0o600 });
         }
@@ -115,13 +122,14 @@ async function drainQueue(filePath, q, safeStorage) {
   }
 }
 
-function enqueue(filePath, next, safeStorage) {
+function enqueue(filePath, next, safeStorage, sealedOnly = false) {
   let q = writeQueues.get(filePath);
   if (!q) {
-    q = { next: null, hasNext: false, running: null };
+    q = { next: null, sealedOnly: false, hasNext: false, running: null };
     writeQueues.set(filePath, q);
   }
   q.next = next;
+  q.sealedOnly = sealedOnly;
   q.hasNext = true;
   if (!q.running) q.running = drainQueue(filePath, q, safeStorage);
   return q.running;
@@ -130,6 +138,24 @@ function enqueue(filePath, next, safeStorage) {
 /** Queues an encrypted write. The value is serialized now, so later mutations do not leak in. */
 function writeSealedJsonFile(filePath, value, safeStorage) {
   return enqueue(filePath, JSON.stringify(value), safeStorage);
+}
+
+/** Like writeSealedJsonFile, but without encryption nothing stays on disk. */
+function writeSealedOnlyJsonFile(filePath, value, safeStorage) {
+  return enqueue(filePath, JSON.stringify(value), safeStorage, true);
+}
+
+/** Without encryption, removes a file that is not sealed. A sealed one is left alone. */
+async function discardUnsealedFile(filePath, safeStorage) {
+  if (await canEncrypt(safeStorage)) return;
+  try {
+    if (!fs.existsSync(filePath)) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch {}
+    if (!parsed || typeof parsed[SEALED_MARKER] !== "string") fs.unlinkSync(filePath);
+  } catch {}
 }
 
 /** Queues a deletion, ordered after any pending write of the same file. */
@@ -192,6 +218,8 @@ module.exports = {
   sealJson,
   openJson,
   writeSealedJsonFile,
+  writeSealedOnlyJsonFile,
+  discardUnsealedFile,
   deleteSealedJsonFile,
   readSealedJsonFile,
   flushPendingWrites,

@@ -5,43 +5,103 @@
 // synced). Each one is confirmed by the user, command shown in clear, before
 // its first execution.
 //
-// Written without any dependency on Kaona Wheel itself: the caller injects the
+// Written without any dependency on Kaolu Ring itself: the caller injects the
 // file path, the config reader, the dialog API and the translations, so the
-// module can be reused by other Kaona apps and loaded from scripts/check.mts.
+// module can be reused by other Kaolu apps and loaded from scripts/check.mts.
 
-const fs = require("node:fs");
+const { createSafeJsonStore } = require("./safe-json-store.cjs");
+const { app: APP_NAME } = require("./brand.json");
+
+// A list held by another program is read again at most this often.
+const REREAD_MS = 1500;
 
 /**
  * @param {object} deps
  * @param {() => string} deps.getStorePath  path of pending-approvals.json
  * @param {{ collectSensitive: (cfg: any) => Array<{ fp: string, kind: string, detail: string }> }} deps.configGuard
  * @param {() => any} deps.getConfig  current local config
+ * @param {() => boolean} [deps.isConfigReady]  false while getConfig() is a stand-in for settings that cannot be read yet
  * @param {{ showMessageBox: Function }} deps.dialog  Electron dialog (or a test double)
  * @param {(fr: string, en: string) => string} deps.msgLocale
  * @param {() => any} [deps.getParentWindow]  window to attach the import prompt to
  * @param {string} [deps.appName]
  */
-function createApprovalStore({ getStorePath, configGuard, getConfig, dialog, msgLocale, getParentWindow, appName = "Kaona Wheel" }) {
+function createApprovalStore({ getStorePath, configGuard, getConfig, isConfigReady = () => true, dialog, msgLocale, getParentWindow, appName = APP_NAME, now = Date.now, fs }) {
+  const store = createSafeJsonStore({
+    getPath: getStorePath,
+    decode: (raw) => {
+      if (!Array.isArray(raw)) throw new Error("Not a list of pending approvals");
+      return raw.filter((fp) => typeof fp === "string");
+    },
+    neverGoBack: true,
+    fs,
+  });
   let pending = null;
+  let loadResult = null;
+  let readAt = 0;
+  // Every sensitive action of this device is asked again: the last saved list is not known.
+  let askAll = false;
+  // False while the list or the settings are held by another program (status "busy").
+  let settled = false;
+  // Decisions taken before the list could be read, by fingerprint: true when approved.
+  const decided = new Map();
   const promptsInFlight = new Set();
 
+  function readList() {
+    readAt = now();
+    loadResult = store.load(loadResult ? { waitMs: 0 } : undefined);
+    pending = new Set(loadResult.value || []);
+    // Copy 1 is the last saved list only when nothing was written after it.
+    const isLastList =
+      loadResult.copyIndex === 1 && loadResult.mainTimeMs !== null && loadResult.copyTimeMs >= loadResult.mainTimeMs;
+    // An action missing from the list counts as approved. When the last saved list
+    // is not known for sure, every sensitive action of this device is asked again.
+    askAll = !(loadResult.status === "ok" || loadResult.status === "missing" || isLastList);
+  }
+
   function getPendingApprovals() {
-    if (pending) return pending;
-    pending = new Set();
-    try {
-      const parsed = JSON.parse(fs.readFileSync(getStorePath(), "utf8"));
-      if (Array.isArray(parsed)) {
-        for (const fp of parsed) if (typeof fp === "string") pending.add(fp);
-      }
-    } catch {}
+    if (settled) return pending;
+    if (!pending || (loadResult.status === "busy" && now() - readAt >= REREAD_MS)) readList();
+    if (askAll) for (const item of configGuard.collectSensitive(getConfig())) pending.add(item.fp);
+    for (const [fp, approved] of decided) approved ? pending.delete(fp) : pending.add(fp);
+    if (loadResult.status !== "busy" && isConfigReady()) {
+      settled = true;
+      if (askAll || decided.size || loadResult.status === "restored") persistPendingApprovals();
+      decided.clear();
+    }
     return pending;
   }
 
+  /** What happened when the list was read: see load() in safe-json-store.cjs. */
+  function getLoadResult() {
+    getPendingApprovals();
+    return loadResult;
+  }
+
+  /** True until the list and the settings could both be read. */
+  function isWaiting() {
+    getPendingApprovals();
+    return !settled;
+  }
+
+  /** The user decided, or an action came from elsewhere. */
+  function decide(fp, approved) {
+    const p = getPendingApprovals();
+    if (approved) p.delete(fp);
+    else p.add(fp);
+    if (!settled) decided.set(fp, approved);
+  }
+
+  /** True when the next start will find the list as it is now. */
   function persistPendingApprovals() {
+    // Written before everything could be read, the list would look complete at the next start.
+    if (loadResult.status === "busy" || (askAll && !settled)) return false;
     try {
-      fs.writeFileSync(getStorePath(), JSON.stringify(Array.from(getPendingApprovals())), "utf8");
+      store.save(Array.from(pending));
+      return true;
     } catch (err) {
       console.error(`[${appName}] Failed to save pending approvals:`, err);
+      return Boolean(err && err.keptInCopy);
     }
   }
 
@@ -60,19 +120,26 @@ function createApprovalStore({ getStorePath, configGuard, getConfig, dialog, msg
     return configGuard.collectSensitive(incoming).filter((item) => !trusted.has(item.fp));
   }
 
+  /**
+   * These items will be asked before their first run. Throws when that could not be
+   * written down: the caller must then leave out the file or the sync they come from.
+   */
   function quarantineSensitive(items) {
     if (!items || items.length === 0) return;
-    const p = getPendingApprovals();
-    for (const item of items) p.add(item.fp);
-    persistPendingApprovals();
+    for (const item of items) decide(item.fp, false);
+    if (persistPendingApprovals()) return;
+    throw new Error(
+      msgLocale(
+        "La liste des actions à confirmer ne peut pas être enregistrée pour l'instant. Rien n'a été modifié, réessayez plus tard.",
+        "The list of actions to confirm cannot be saved for now. Nothing was changed, try again later."
+      )
+    );
   }
 
   /** The user explicitly allowed these items (import of their own file). */
   function releaseSensitive(items) {
-    const p = getPendingApprovals();
-    let changed = false;
-    for (const item of items || []) changed = p.delete(item.fp) || changed;
-    if (changed) persistPendingApprovals();
+    for (const item of items || []) decide(item.fp, true);
+    if (items && items.length) persistPendingApprovals();
   }
 
   function sensitiveKindLabel(kind) {
@@ -121,7 +188,7 @@ function createApprovalStore({ getStorePath, configGuard, getConfig, dialog, msg
         noLink: true,
       });
       if (res.response !== 1) return false;
-      p.delete(descriptor.fp);
+      decide(descriptor.fp, true);
       persistPendingApprovals();
       return true;
     } catch {
@@ -178,6 +245,8 @@ function createApprovalStore({ getStorePath, configGuard, getConfig, dialog, msg
 
   return {
     getPendingApprovals,
+    getLoadResult,
+    isWaiting,
     getLocallyTrustedFingerprints,
     listUntrustedSensitive,
     quarantineSensitive,

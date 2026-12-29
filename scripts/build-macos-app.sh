@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds "Kaona Wheel.app" for macOS (Apple Silicon / Intel) directly from this repo on a Mac.
-#   bash scripts/build-macos-app.sh            -> builds release/mac/Kaona Wheel.app + zip
-#   bash scripts/build-macos-app.sh --install  -> also installs to /Applications/Kaona Wheel.app
+# Builds "Kaolu Ring.app" for macOS (Apple Silicon / Intel) directly from this repo on a Mac.
+#   bash scripts/build-macos-app.sh            -> builds release/mac/Kaolu Ring.app + zip
+#   bash scripts/build-macos-app.sh --install  -> also installs to /Applications/Kaolu Ring.app
 set -euo pipefail
 export PATH="$HOME/.local/bin:$HOME/homebrew/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 VERSION="$(node -p "require('./package.json').version")"
 OUT="$ROOT/release/mac"
-APP="$OUT/Kaona Wheel.app"
+APP="$OUT/Kaolu Ring.app"
 STAGE="$ROOT/release/mac-stage"
 
 echo "1. Dépendances & compilation native Swift + Vite…"
@@ -66,16 +66,18 @@ elif [ -f "$ROOT/build/icon.icns" ]; then
 fi
 
 PL="$APP/Contents/Info.plist"
-plutil -replace CFBundleName -string "Kaona Wheel" "$PL"
-plutil -replace CFBundleDisplayName -string "Kaona Wheel" "$PL"
+plutil -replace CFBundleName -string "Kaolu Ring" "$PL"
+plutil -replace CFBundleDisplayName -string "Kaolu Ring" "$PL"
 plutil -replace CFBundleIdentifier -string "fr.lucasmoreau.kaona.wheel" "$PL"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$PL"
 plutil -replace CFBundleVersion -string "$VERSION" "$PL"
+# kaoluring:// opens the app.
+plutil -replace CFBundleURLTypes -json '[{"CFBundleURLName":"fr.lucasmoreau.kaona.wheel","CFBundleURLSchemes":["kaoluring"]}]' "$PL"
 plutil -replace LSUIElement -bool false "$PL"
 plutil -replace NSHumanReadableCopyright -string "Copyright © 2026 Kaonaya" "$PL"
-plutil -replace NSAccessibilityUsageDescription -string "Kaona Wheel utilise l’Accessibilité macOS pour intercepter le bouton de votre souris MX Master 3 et ancrer vos fenêtres." "$PL"
-plutil -replace NSAppleEventsUsageDescription -string "Kaona Wheel pilote le volume système, Finder, Spotify/Music et les applications créatives." "$PL"
-plutil -replace NSScreenCaptureUsageDescription -string "Kaona Wheel utilise la capture d’écran macOS uniquement lorsque vous activez la pipette couleur." "$PL"
+plutil -replace NSAccessibilityUsageDescription -string "Kaolu Ring utilise l’Accessibilité macOS pour intercepter le bouton de votre souris MX Master 3 et ancrer vos fenêtres." "$PL"
+plutil -replace NSAppleEventsUsageDescription -string "Kaolu Ring pilote le volume système, Finder, Spotify/Music et les applications créatives." "$PL"
+plutil -replace NSScreenCaptureUsageDescription -string "Kaolu Ring utilise la capture d’écran macOS uniquement lorsque vous activez la pipette couleur." "$PL"
 
 echo "5. Fuses Electron & intégrité app.asar (après Info.plist, avant la signature)…"
 node "$ROOT/scripts/apply-fuses.mjs" macos "$APP"
@@ -90,13 +92,18 @@ if ! bash "$ROOT/scripts/sign-notarize-macos.sh" "$APP" --sign-only >/dev/null 2
   codesign --force --deep -s - "$APP"
 fi
 
-(cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "Kaona Wheel.app" "Kaona-Wheel-${VERSION}-macOS.zip")
+(cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "Kaolu Ring.app" "Kaolu-Ring-${VERSION}-macOS.zip")
 rm -rf "$STAGE"
-echo "✅ $APP ($VERSION) + Kaona-Wheel-${VERSION}-macOS.zip prêts !"
+echo "✅ $APP ($VERSION) + Kaolu-Ring-${VERSION}-macOS.zip prêts !"
 
 if [ "${1:-}" = "--install" ]; then
-  rm -rf "/Applications/Kaona Wheel.app"
-  cp -R "$APP" "/Applications/Kaona Wheel.app"
-  echo "✅ Installé dans /Applications/Kaona Wheel.app"
-  echo "👉 Pensez à autoriser 'Kaona Wheel' dans Réglages Système → Confidentialité et sécurité → Accessibilité."
+  rm -rf "/Applications/Kaolu Ring.app"
+  cp -R "$APP" "/Applications/Kaolu Ring.app"
+  echo "✅ Installé dans /Applications/Kaolu Ring.app"
+  for OLD in "/Applications/Kaolu Wheel.app" "/Applications/Kao Wheel.app" "/Applications/Kaona Wheel.app"; do
+    if [ -d "$OLD" ]; then
+      echo "👉 L’ancienne copie $OLD est toujours là : quittez-la, puis mettez-la à la corbeille."
+    fi
+  done
+  echo "👉 Pensez à autoriser 'Kaolu Ring' dans Réglages Système → Confidentialité et sécurité → Accessibilité."
 fi

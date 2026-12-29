@@ -1,4 +1,5 @@
 import type { WheelSlice } from "../types/wheel";
+import { SUITE } from "./suiteNames";
 
 /** A ready-made wheel for one application: offered only when that application is installed. */
 export interface ProfileTemplate {
@@ -14,11 +15,11 @@ export interface ProfileTemplate {
 export const PROFILE_TEMPLATES: ProfileTemplate[] = [
   {
     id: "kaona-darkroom",
-    name: "Kaona Frame",
+    name: SUITE.lab,
     subtitle: "Before/After · Export · Zoom",
     icon: "Aperture",
-    matchExes: ["kaona-darkroom.exe", "Kaona Darkroom", "kaona-darkroom", "kaona-frame.exe", "Kaona Frame"],
-    matchTitles: ["Kaona Darkroom", "Kaona Frame"],
+    matchExes: ["kaolu-lab.exe", "Kaolu Lab", "kaolu-lab", "kao-lab.exe", "Kao Lab", "kao-lab", "kaona-darkroom.exe", "Kaona Darkroom", "kaona-darkroom", "kaona-frame.exe", "Kaona Frame"],
+    matchTitles: ["Kaolu Lab", "Kao Lab", "Kaona Frame", "Kaona Darkroom"],
     ring1: [
       { id: "kd_0", label: "Avant / Après", subtitle: "Comparer (\\)", icon: "Columns2", action: { type: "shortcut" as const, keys: ["\\"] } },
       { id: "kd_1", label: "Auto Tone", subtitle: "Ctrl + U", icon: "Wand2", action: { type: "shortcut" as const, keys: ["Ctrl", "U"] } },
@@ -32,11 +33,11 @@ export const PROFILE_TEMPLATES: ProfileTemplate[] = [
   },
   {
     id: "kaona-video",
-    name: "Kaona Player",
+    name: SUITE.player,
     subtitle: "Cinéma · Audio",
     icon: "Tv",
-    matchExes: ["kaona-video.exe", "kaona video.exe", "Kaona Video", "kaona-video", "kaona-player.exe", "Kaona Player"],
-    matchTitles: ["Kaona Video", "Kaona Player"],
+    matchExes: ["kaolu-player.exe", "Kaolu Player", "kaolu-player", "kao-player.exe", "Kao Player", "kao-player", "kaona-video.exe", "kaona video.exe", "Kaona Video", "kaona-video", "kaona-player.exe", "Kaona Player"],
+    matchTitles: ["Kaolu Player", "Kao Player", "Kaona Player", "Kaona Video"],
     ring1: [
       { id: "kv_0", label: "Lecture / Pause", subtitle: "Espace", icon: "Play", action: { type: "shortcut" as const, keys: ["Space"] } },
       { id: "kv_1", label: "Scène Cinéma", subtitle: "Dimmer + Caféine", icon: "Clapperboard", action: { type: "scene" as const, sceneId: "scene_cinema_lg" as const } },
@@ -45,7 +46,7 @@ export const PROFILE_TEMPLATES: ProfileTemplate[] = [
       { id: "kv_4", label: "Muet", subtitle: "M", icon: "VolumeX", action: { type: "shortcut" as const, keys: ["M"] } },
       { id: "kv_5", label: "Plein Écran", subtitle: "F", icon: "Maximize", action: { type: "shortcut" as const, keys: ["F"] } },
       { id: "kv_6", label: "Reculer -10s", subtitle: "Flèche Gauche", icon: "SkipBack", action: { type: "shortcut" as const, keys: ["Left"] } },
-      { id: "kv_7", label: "Volume App", subtitle: "Arc Audio App", icon: "Volume1", action: { type: "app_audio" as const, operation: "mute_foreground" as const }, pushPast: { mode: "arc_slider" as const, sliderKind: "app_volume" as const, label: "Volume Kaona Player" } },
+      { id: "kv_7", label: "Volume App", subtitle: "Arc Audio App", icon: "Volume1", action: { type: "app_audio" as const, operation: "mute_foreground" as const }, pushPast: { mode: "arc_slider" as const, sliderKind: "app_volume" as const, label: "Volume Kaolu Player" } },
     ],
   },
   {
@@ -96,9 +97,9 @@ export const PROFILE_TEMPLATES: ProfileTemplate[] = [
       { id: "gh_1", label: "Chercher Fichier", subtitle: "Touche T", icon: "Search", action: { type: "shortcut" as const, keys: ["T"] } },
       { id: "gh_2", label: "Ouvrir web.dev", subtitle: "Touche .", icon: "Code2", action: { type: "shortcut" as const, keys: ["."] } },
       { id: "gh_3", label: "Nettoyer URL", subtitle: "Sans UTM", icon: "ExternalLink", action: { type: "selection_action" as const, operation: "strip_url_trackers" as const } },
-      { id: "gh_4", label: "Capture Zone", subtitle: "Kaona Capture", icon: "Camera", action: { type: "kaona_capture" as const, mode: "photo" as const } },
+      { id: "gh_4", label: "Capture Zone", subtitle: SUITE.clip, icon: "Camera", action: { type: "kaona_capture" as const, mode: "photo" as const } },
       { id: "gh_5", label: "Snippets", subtitle: "Modèles PR", icon: "FileText", action: { type: "tool_open" as const, tool: "snippets" as const } },
-      { id: "gh_6", label: "Dictée Vocale", subtitle: "Kaona Flow", icon: "Mic", action: { type: "kaona_speech" as const, mode: "handsfree" as const } },
+      { id: "gh_6", label: "Dictée Vocale", subtitle: SUITE.voice, icon: "Mic", action: { type: "kaona_speech" as const, mode: "handsfree" as const } },
       { id: "gh_7", label: "Issues / PRs", subtitle: "G puis P", icon: "Layers", action: { type: "shortcut" as const, keys: ["Ctrl", "F"] } },
     ],
   },
@@ -115,7 +116,7 @@ export const PROFILE_TEMPLATES: ProfileTemplate[] = [
       { id: "ob_2", label: "Sortie Audio", subtitle: "Casque ⇄ Enc.", icon: "Headphones", action: { type: "audio_device" as const, operation: "cycle_output" as const, flow: "render" as const } },
       { id: "ob_3", label: "Micro d’Entrée", subtitle: "Changer Micro", icon: "Mic", action: { type: "audio_device" as const, operation: "cycle_input" as const, flow: "capture" as const } },
       { id: "ob_4", label: "Mixeur Apps", subtitle: "Audio par App", icon: "Volume1", action: { type: "app_audio" as const, operation: "mute_foreground" as const } },
-      { id: "ob_5", label: "Capture Zone", subtitle: "Kaona Capture", icon: "Camera", action: { type: "kaona_capture" as const, mode: "photo" as const } },
+      { id: "ob_5", label: "Capture Zone", subtitle: SUITE.clip, icon: "Camera", action: { type: "kaona_capture" as const, mode: "photo" as const } },
       { id: "ob_6", label: "1er Plan", subtitle: "Always on Top", icon: "Pin", action: { type: "system_action" as const, actionId: "pin_window_topmost" as const } },
       { id: "ob_7", label: "Autre Écran", subtitle: "Moniteur suivant", icon: "MonitorUp", action: { type: "system_action" as const, actionId: "move_window_next_monitor" as const } },
     ],
@@ -133,7 +134,7 @@ export const PROFILE_TEMPLATES: ProfileTemplate[] = [
       { id: "bl_2", label: "Recherche F3", subtitle: "F3", icon: "Search", action: { type: "shortcut" as const, keys: ["F3"] } },
       { id: "bl_3", label: "Bevel", subtitle: "Ctrl + B", icon: "Scissors", action: { type: "shortcut" as const, keys: ["Ctrl", "B"] } },
       { id: "bl_4", label: "Mode Caféine", subtitle: "Anti-Veille", icon: "Zap", action: { type: "system_action" as const, actionId: "keep_awake_toggle" as const } },
-      { id: "bl_5", label: "Pin Référence", subtitle: "Kaona Capture", icon: "Pin", action: { type: "kaona_capture" as const, mode: "pin-last" as const } },
+      { id: "bl_5", label: "Pin Référence", subtitle: SUITE.clip, icon: "Pin", action: { type: "kaona_capture" as const, mode: "pin-last" as const } },
       { id: "bl_6", label: "Annuler", subtitle: "Ctrl + Z", icon: "Undo2", action: { type: "shortcut" as const, keys: ["Ctrl", "Z"] } },
       { id: "bl_7", label: "Rétablir", subtitle: "Ctrl+Shift+Z", icon: "Redo2", action: { type: "shortcut" as const, keys: ["Ctrl", "Shift", "Z"] } },
     ],
@@ -146,9 +147,9 @@ export const PROFILE_TEMPLATES: ProfileTemplate[] = [
     matchExes: ["notion.exe", "obsidian.exe", "Notion", "Obsidian", "obsidian"],
     matchTitles: ["Notion", "Obsidian"],
     ring1: [
-      { id: "no_0", label: "Dictée Vocale", subtitle: "Kaona Flow", icon: "Mic", action: { type: "kaona_speech" as const, mode: "handsfree" as const } },
+      { id: "no_0", label: "Dictée Vocale", subtitle: SUITE.voice, icon: "Mic", action: { type: "kaona_speech" as const, mode: "handsfree" as const } },
       { id: "no_1", label: "Recherche", subtitle: "Ctrl + P", icon: "Search", action: { type: "shortcut" as const, keys: ["Ctrl", "P"] } },
-      { id: "no_2", label: "OCR Texte", subtitle: "Kaona Capture", icon: "FileText", action: { type: "kaona_capture" as const, mode: "ocr" as const } },
+      { id: "no_2", label: "OCR Texte", subtitle: SUITE.clip, icon: "FileText", action: { type: "kaona_capture" as const, mode: "ocr" as const } },
       { id: "no_3", label: "Casse Texte", subtitle: "MAJ ⇄ min", icon: "Edit3", action: { type: "selection_action" as const, operation: "case_cycle" as const } },
       { id: "no_4", label: "Nettoyer PDF", subtitle: "Coller propre", icon: "ClipboardPaste", action: { type: "selection_action" as const, operation: "clean_text" as const } },
       { id: "no_5", label: "Mots / Tokens", subtitle: "Statistiques", icon: "Hash", action: { type: "selection_action" as const, operation: "count_stats" as const } },

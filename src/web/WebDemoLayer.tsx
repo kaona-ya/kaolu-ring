@@ -19,11 +19,11 @@ import { haptics } from "../core/haptics";
 import { KaonaIcon } from "../core/icons";
 import { RadialOverlayWindow } from "../components/RadialOverlayWindow";
 import {
+  WEB_DEMO_EMPTY_LABEL,
   emitLocalEvent,
   isModifierKey,
   isWebDemoEmptySlice,
   makeWebDemoEmptySlice,
-  MOUSE_BUTTON_LABELS,
   mouseButtonFromEvent,
   onLocalEvent,
   setWebTestWheelOpener,
@@ -33,9 +33,14 @@ import {
   webOverlayState,
   type CapturedTrigger,
 } from "./webDemo";
+import { APP_NAME } from "../core/suiteNames";
+import { resolveLocale, trText } from "../core/i18n";
+import { labelled } from "../core/i18nStudio";
+import { webDemoText, webDemoTriggerLabel, type WebDemoTextKey } from "./webDemoTexts";
 
 interface WebDemoLayerProps {
   config: KaonaWheelConfig;
+  systemLocale: string;
   onSaveConfig: (next: KaonaWheelConfig) => void;
 }
 
@@ -121,27 +126,22 @@ function keyMatches(t: TriggerBinding, e: KeyboardEvent): boolean {
   );
 }
 
-// Libellé affiché, recalculé depuis le raccourci : le libellé enregistré peut venir d'ailleurs
-// (configuration par défaut du shim, en français et avec un nom de souris)
-function displayTriggerLabel(t: TriggerBinding | undefined): string {
-  if (!t) return "your shortcut";
-  if ((t.kind || "key") === "mouse") return MOUSE_BUTTON_LABELS[t.mouseButton || "Mouse5"];
-  const parts: string[] = [];
-  if (t.ctrl) parts.push("Ctrl");
-  if (t.alt) parts.push("Alt");
-  if (t.shift) parts.push("Shift");
-  if (t.win) parts.push("Win");
-  parts.push(t.key || "Space");
-  return parts.join("+");
-}
+const STEP_TITLES = ["step1", "step2", "step3", "step4"] as const;
 
-const STEP_TITLES = ["Choose a shortcut", "Record your shortcut", "Hold to open the wheel", "Choose an action"];
+/** `template` with its {0}, {1}… replaced by elements. */
+function rich(template: string, ...nodes: React.ReactNode[]): React.ReactNode {
+  return template.split(/\{(\d+)\}/).map((part, i) => (
+    <React.Fragment key={i}>{i % 2 ? nodes[Number(part)] : part}</React.Fragment>
+  ));
+}
 
 type Held =
   | { kind: "key"; vk: number; ctrl: boolean; alt: boolean; shift: boolean; win: boolean }
   | { kind: "mouse"; button: number };
 
-const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => {
+const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, systemLocale, onSaveConfig }) => {
+  const locale = resolveLocale(config.settings.language, systemLocale);
+  const T = (key: WebDemoTextKey) => webDemoText(locale, key);
   const configRef = useRef(config);
   const saveRef = useRef(onSaveConfig);
   useEffect(() => {
@@ -160,7 +160,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
   const [step, setStep] = useState<TutorialStep>(0);
   const [inputKind, setInputKind] = useState<InputKind | null>(null);
   const [capturing, setCapturing] = useState(false);
-  const [recorded, setRecorded] = useState<string | null>(null);
+  const [recorded, setRecorded] = useState(false);
   const [wheelOpened, setWheelOpened] = useState(false);
   const [emptyId, setEmptyId] = useState<string | null>(null);
 
@@ -206,9 +206,6 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
     const rawY = y >= 0 ? y : Math.round(h / 2);
     const targetX = cfg.settings.openAtCenterOfScreen ? Math.round(w / 2) : rawX;
     const targetY = cfg.settings.openAtCenterOfScreen ? Math.round(h / 2) : rawY;
-    const margin = Math.round(270 * Number(cfg.settings.wheelScale || 1));
-    const clampAxis = (v: number, size: number) =>
-      size <= margin * 2 ? Math.round(size / 2) : Math.max(margin, Math.min(size - margin, v));
 
     rawOriginRef.current = { x: rawX, y: rawY };
     webOverlayState.open = true;
@@ -217,8 +214,9 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
     const payload: OverlayOpenPayload = {
       rawCursorX: rawX,
       rawCursorY: rawY,
-      centerX: clampAxis(targetX, w),
-      centerY: clampAxis(targetY, h),
+      centerX: targetX,
+      centerY: targetY,
+      view: { width: w, height: h },
       ts: Date.now(),
       startLocked,
       profile: {
@@ -433,13 +431,13 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
         label: cap.label,
       };
       saveRef.current({ ...cur, settings: { ...cur.settings, trigger: nextTrigger } });
-      setRecorded(cap.label);
+      setRecorded(true);
       haptics.confirmFire();
     });
   }, [tutorialOpen]);
 
   const beginCapture = (kind: InputKind) => {
-    setRecorded(null);
+    setRecorded(false);
     setCapturing(true);
     startWebCapture({ key: kind === "key", mouse: kind === "mouse" });
   };
@@ -488,7 +486,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
   const openTutorial = () => {
     setStep(0);
     setInputKind(null);
-    setRecorded(null);
+    setRecorded(false);
     setWheelOpened(false);
     setEmptyId(null);
     setTutorialOpen(true);
@@ -501,7 +499,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
   };
 
   const trig = config.settings.trigger;
-  const triggerLabel = displayTriggerLabel(trig);
+  const triggerLabel = webDemoTriggerLabel(locale, trig);
   // L'indice de focus ne concerne que le raccourci #1 au clavier (la souris arrive sans focus)
   const keyboardTrigger = (trig?.kind || "key") === "key";
   const modal = tutorialOpen && step < 2;
@@ -513,8 +511,8 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
       className="w-full px-3 py-2 rounded-xl bg-amber-500/20 border border-amber-400 text-[var(--k-warn)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
     >
       <KaonaIcon name="Info" size={13} />
-      <span>Click here first</span>
-      <span className="font-normal text-[11px]">· this page needs the focus to hear your keys</span>
+      <span>{T("clickFirst")}</span>
+      <span className="font-normal text-[11px]">· {T("focusWhy")}</span>
     </button>
   );
 
@@ -523,13 +521,13 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
       return (
         <div className="space-y-4">
           <p className="text-xs text-[var(--k-dim)]">
-            Kaona Wheel opens under your pointer while you hold a shortcut. Which one do you prefer?
+            {T("intro")}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {(
               [
-                { id: "key", icon: "Keyboard", title: "Keyboard", sub: "A key or a key combination" },
-                { id: "mouse", icon: "Mouse", title: "Mouse", sub: "Middle click or a side button" },
+                { id: "key", icon: "Keyboard", title: T("keyboard"), sub: T("keyboardSub") },
+                { id: "mouse", icon: "Mouse", title: T("mouse"), sub: T("mouseSub") },
               ] as const
             ).map((opt) => (
               <button
@@ -562,17 +560,15 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
       return (
         <div className="space-y-3">
           <p className="text-xs text-[var(--k-dim)]">
-            {isKey
-              ? "Press the key or the combination you want, for example Ctrl + Shift + K or F8."
-              : "Press the mouse button you want: middle click (wheel press), Mouse 4 or Mouse 5."}
+            {T(isKey ? "pressKey" : "pressMouse")}
           </p>
           {isKey && focusHint}
           <div className="p-4 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <KaonaIcon name={isKey ? "Keyboard" : "Mouse"} size={14} className="text-[var(--k-accent)]" />
-              <span className="text-xs font-semibold text-[var(--k-fg)]">Shortcut:</span>
-              <code className="px-2 py-0.5 rounded-md bg-[var(--k-surface)] border border-[var(--k-accent)]/50 text-xs font-mono text-[var(--k-accent)]">
-                {recorded || "Not recorded yet"}
+              <span className="text-xs font-semibold text-[var(--k-fg)]">{labelled(locale, T("shortcut"))}</span>
+              <code className="px-2 py-1 rounded-md bg-[var(--k-surface)] border border-[var(--k-accent)]/50 text-xs font-mono text-[var(--k-accent)]">
+                {recorded ? triggerLabel : T("notRecorded")}
               </code>
             </div>
             <button
@@ -586,18 +582,18 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
               <span>
                 {capturing
                   ? isKey
-                    ? "Press your key combo…"
-                    : "Press a mouse button…"
+                    ? T("pressingKeys")
+                    : T("pressingMouse")
                   : recorded
-                  ? "Record again"
-                  : "Record"}
+                  ? T("recordAgain")
+                  : T("record")}
               </span>
             </button>
           </div>
           {recorded && (
             <div className="flex items-center gap-1.5 text-xs text-[var(--k-ok)]">
               <KaonaIcon name="CheckCircle2" size={13} className="text-[var(--k-ok)]" />
-              <span>Saved. You can change it any time in Settings.</span>
+              <span>{T("saved")}</span>
             </div>
           )}
         </div>
@@ -607,8 +603,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
       return (
         <div className="space-y-3">
           <p className="text-xs text-[var(--k-dim)]">
-            Hold <code className="text-[var(--k-accent)] font-mono">{triggerLabel}</code> anywhere on this page.
-            Point at a slice and release to run it. A quick tap keeps the wheel open.
+            {rich(T("hold"), <code className="text-[var(--k-accent)] font-mono">{triggerLabel}</code>)}
           </p>
           {keyboardTrigger && focusHint}
           <div
@@ -623,7 +618,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
               size={13}
               className={wheelOpened ? "text-[var(--k-ok)]" : "text-[var(--k-accent)]"}
             />
-            <span>{wheelOpened ? "The wheel opened." : "Waiting for your shortcut…"}</span>
+            <span>{wheelOpened ? T("opened") : T("waitShortcut")}</span>
           </div>
         </div>
       );
@@ -631,9 +626,11 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
     return (
       <div className="space-y-3">
         <p className="text-xs text-[var(--k-dim)]">
-          One slice is empty: <span className="text-[var(--k-fg)] font-semibold">Choose an action</span>. Tap{" "}
-          <code className="text-[var(--k-accent)] font-mono">{triggerLabel}</code> to keep the wheel open, click that
-          slice, then pick an action in the list. Right-click any slice to edit it the same way.
+          {rich(
+            T("emptySlice"),
+            <span className="text-[var(--k-fg)] font-semibold">{trText(locale, WEB_DEMO_EMPTY_LABEL)}</span>,
+            <code className="text-[var(--k-accent)] font-mono">{triggerLabel}</code>
+          )}
         </p>
         {keyboardTrigger && focusHint}
         <div
@@ -649,7 +646,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
             className={chosenSlice ? "text-[var(--k-ok)]" : "text-[var(--k-accent)]"}
           />
           <span>
-            {chosenSlice ? `Your slice now runs: ${chosenSlice.label}` : "Waiting for your action…"}
+            {chosenSlice ? labelled(locale, T("sliceRuns"), trText(locale, chosenSlice.label)) : T("waitAction")}
           </span>
         </div>
       </div>
@@ -660,27 +657,26 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
 
   const tutorialCard = (
     <div
-      className="w-full max-w-2xl k-card-elevated overflow-hidden shadow-2xl animate-wheel-bloom flex flex-col max-h-[90vh]"
+      className="w-full k-card-elevated kg-float overflow-hidden shadow-2xl animate-wheel-bloom flex flex-col max-h-[90vh]"
       data-web-tutorial=""
       data-step={step}
-      style={modal ? undefined : { maxWidth: 380 }}
+      style={{ maxWidth: modal ? 672 : 380 }}
       onMouseDown={(e) => e.stopPropagation()}
     >
       <div className="px-6 py-4 border-b border-[var(--k-line)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <img src="./orb-soft.png" alt="Kaona Wheel" className="w-9 h-9 object-contain shrink-0 select-none" />
+          <img src="./orb-soft.png" alt={APP_NAME} className="w-9 h-9 object-contain shrink-0 select-none" />
           <div>
-            <h2 className="text-sm font-semibold text-[var(--k-fg)]">{STEP_TITLES[step]}</h2>
-            <p className="text-[11px] text-[var(--k-dim)]">{step + 1} / 4 · Kaona Wheel tutorial</p>
+            <h2 className="text-sm font-semibold text-[var(--k-fg)]">{T(STEP_TITLES[step])}</h2>
+            <p className="text-[11px] text-[var(--k-dim)]">{step + 1} / 4 · {T("title")}</p>
           </div>
         </div>
         <button
           type="button"
           onClick={closeTutorial}
           className="px-2.5 py-1.5 rounded-lg text-[11px] text-[var(--k-dim)] hover:text-[var(--k-fg)] hover:bg-[var(--k-panel-2)] flex items-center gap-1 cursor-pointer"
-          title="Skip tutorial"
         >
-          <span>Skip</span>
+          <span>{T("skip")}</span>
           <KaonaIcon name="X" size={13} />
         </button>
       </div>
@@ -695,7 +691,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
           className="px-3.5 py-2 rounded-xl bg-[var(--k-surface)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line)] text-xs text-[var(--k-muted)] disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
         >
           <KaonaIcon name="ChevronLeft" size={14} />
-          <span>Back</span>
+          <span>{T("back")}</span>
         </button>
         {step < 3 ? (
           <button
@@ -704,17 +700,17 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
             onClick={() => setStep((s) => Math.min(3, s + 1) as TutorialStep)}
             className="k-btn-accent px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
           >
-            <span>Next</span>
+            <span>{T("next")}</span>
             <KaonaIcon name="ChevronRight" size={14} />
           </button>
         ) : (
           <button
             type="button"
             onClick={closeTutorial}
-            className="k-btn-accent px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="k-btn-accent px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <KaonaIcon name="Check" size={14} />
-            <span>Finish</span>
+            <span>{T("finish")}</span>
           </button>
         )}
       </div>
@@ -729,7 +725,7 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
       </div>
 
       {tutorialOpen && modal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">{tutorialCard}</div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0, 0, 0, 0.65)" }}>{tutorialCard}</div>
       )}
       {tutorialOpen && !modal && (
         <div style={{ position: "fixed", right: 16, bottom: 16, left: 16, zIndex: 60, display: "flex", justifyContent: "flex-end", pointerEvents: "none" }}>
@@ -746,17 +742,17 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
               className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400 text-[var(--k-warn)] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
             >
               <KaonaIcon name="Info" size={12} />
-              <span>Click here first</span>
+              <span>{T("clickFirst")}</span>
             </button>
           )}
           <button
             type="button"
             onClick={openTutorial}
             className="px-2.5 py-1.5 rounded-lg bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line)] text-[11px] text-[var(--k-dim)] hover:text-[var(--k-fg)] flex items-center gap-1 cursor-pointer"
-            title="Show the tutorial again"
+            title={T("showAgain")}
           >
             <KaonaIcon name="BookOpen" size={12} />
-            <span>Tutorial</span>
+            <span>{T("tutorial")}</span>
           </button>
         </div>
       )}
@@ -767,11 +763,14 @@ const WebDemoInner: React.FC<WebDemoLayerProps> = ({ config, onSaveConfig }) => 
 // Config lue et enregistrée par le pont, comme le studio : chacun suit config:updated
 export const WebDemoLayer: React.FC = () => {
   const [config, setConfig] = useState<KaonaWheelConfig | null>(null);
+  const [systemLocale, setSystemLocale] = useState("en");
 
   useEffect(() => {
     let alive = true;
     wheelBridge.getBootstrap().then((boot) => {
-      if (alive) setConfig((cur) => cur || boot.config);
+      if (!alive) return;
+      if (boot.systemLocale) setSystemLocale(boot.systemLocale);
+      setConfig((cur) => cur || boot.config);
     });
     const off = wheelBridge.onEvent<KaonaWheelConfig>("config:updated", (cfg) => {
       if (cfg) setConfig(cfg);
@@ -788,7 +787,7 @@ export const WebDemoLayer: React.FC = () => {
   }, []);
 
   if (!config) return null;
-  return <WebDemoInner config={config} onSaveConfig={save} />;
+  return <WebDemoInner config={config} systemLocale={systemLocale} onSaveConfig={save} />;
 };
 
 export default WebDemoLayer;

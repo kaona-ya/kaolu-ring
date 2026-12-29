@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Microsoft Store (MSIX) tile and logo assets for Kaona Wheel.
+"""Microsoft Store (MSIX) tile and logo assets for Kaolu Ring.
 
 Writes build/appx/*.png from the canonical icon master (build/icon-master-512.png).
 scripts/build-msix.mjs copies every file of build/appx into the package's assets folder;
 the .scale-200 variants are picked by Windows on high-DPI screens (MRT naming).
-Same sizes and naming as Kaona Files (kaona-pdf/scripts/make-store-icons.py).
+Same sizes and naming as Kaolu Files (kaona-pdf/scripts/make-store-icons.py).
 
   StoreLogo          50 x 50     (Store listing, package logo)
   Square44x44Logo    44 x 44     (taskbar, Start list, app list)

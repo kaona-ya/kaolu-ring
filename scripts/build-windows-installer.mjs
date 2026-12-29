@@ -9,6 +9,10 @@ import { flipFuses, FuseVersion, FuseV1Options } from "@electron/fuses";
 import { getRawHeader } from "@electron/asar";
 import * as ResEdit from "resedit";
 
+const { app: APP_NAME, earlierNames: EARLIER_APP_NAMES } = JSON.parse(
+  fs.readFileSync(new URL("../electron/brand.json", import.meta.url), "utf8")
+);
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
 const releaseDir = path.resolve(root, "release");
@@ -25,15 +29,14 @@ const rceditBin = path.join(
   "rcedit-x64.exe"
 );
 
-// --no-kill: build without touching the running app (it is neither closed nor
-// overwritten). --no-sync: still close it, but leave the installed copy alone.
-const noKill = process.argv.includes("--no-kill");
-const noSync = noKill || process.argv.includes("--no-sync");
+// A build never touches the Kaolu Ring installed on this PC: it is neither closed nor
+// overwritten. --sync, for development: close it and copy the new build over it.
+const syncInstalled = process.argv.includes("--sync");
 
 function stopRunningInstances() {
   if (process.platform !== "win32") return;
-  if (noKill) return;
-  for (const exeName of ["Kaona Wheel.exe", "wheel-hook.exe"]) {
+  if (!syncInstalled) return;
+  for (const exeName of [...[APP_NAME, ...EARLIER_APP_NAMES].map((name) => `${name}.exe`), "wheel-hook.exe"]) {
     try {
       execFileSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/F", "/IM", exeName], {
         stdio: "ignore",
@@ -79,7 +82,7 @@ function embedAsarIntegrity(exePath, asarPath) {
   return headerHash;
 }
 
-function stampExeWithIcon(exePath, version, origFilename = "Kaona Wheel.exe") {
+function stampExeWithIcon(exePath, version, origFilename = `${APP_NAME}.exe`) {
   if (!fs.existsSync(rceditBin) || !fs.existsSync(exePath)) return;
   execFileSync(
     rceditBin,
@@ -89,10 +92,10 @@ function stampExeWithIcon(exePath, version, origFilename = "Kaona Wheel.exe") {
       iconIco,
       "--set-version-string",
       "ProductName",
-      "Kaona Wheel",
+      APP_NAME,
       "--set-version-string",
       "FileDescription",
-      "Kaona Wheel",
+      APP_NAME,
       "--set-version-string",
       "CompanyName",
       "Kaonaya",
@@ -124,7 +127,7 @@ export function writeNativeIntegrity(stageElectronDir, hookExePath) {
 
 /**
  * Builds the ready-to-run Windows app folder (Electron runtime renamed to
- * Kaona Wheel.exe, resources/app.asar + app.asar.unpacked, icon and version
+ * Kaolu Ring.exe, resources/app.asar + app.asar.unpacked, icon and version
  * info, embedded asar integrity, fuses) in `appDir`.
  *
  * Shared by the NSIS installer (release/win-unpacked) and the Microsoft Store
@@ -143,7 +146,7 @@ export async function stageWindowsApp(appDir = unpackedDir, { forStore = false }
   fs.cpSync(electronDist, unpackedDir, { recursive: true });
 
   // Remove any leftover renamed exe before renaming electron.exe
-  const extraCopy = path.join(unpackedDir, "Kaona Wheel.exe");
+  const extraCopy = path.join(unpackedDir, `${APP_NAME}.exe`);
   if (fs.existsSync(extraCopy)) {
     fs.rmSync(extraCopy, { force: true });
   }
@@ -186,7 +189,7 @@ export async function stageWindowsApp(appDir = unpackedDir, { forStore = false }
 
   const prodPkg = {
     name: pkg.name,
-    productName: "Kaona Wheel",
+    productName: APP_NAME,
     version: pkg.version,
     description: pkg.description,
     author: pkg.author,
@@ -198,13 +201,13 @@ export async function stageWindowsApp(appDir = unpackedDir, { forStore = false }
     "utf8"
   );
 
-  // Rename electron.exe -> Kaona Wheel.exe and stamp official icon & metadata via rcedit-x64.exe
+  // Rename electron.exe -> Kaolu Ring.exe and stamp official icon & metadata via rcedit-x64.exe
   const oldExe = path.join(unpackedDir, "electron.exe");
-  const newExe = path.join(unpackedDir, "Kaona Wheel.exe");
+  const newExe = path.join(unpackedDir, `${APP_NAME}.exe`);
   fs.renameSync(oldExe, newExe);
 
   console.log(
-    "2. Application de l’icône officielle Kaona Wheel (Aura Turquoise Boréale) & empaquetage ASAR..."
+    "2. Application de l’icône officielle Kaolu Ring (Aura Turquoise Boréale) & empaquetage ASAR..."
   );
   stampExeWithIcon(newExe, pkg.version);
   try {
@@ -271,7 +274,7 @@ async function main() {
 
   const setupExePath = path.join(
     releaseDir,
-    `Kaona Wheel_${pkg.version}_x64-setup.exe`
+    `${APP_NAME}_${pkg.version}_x64-setup.exe`
   );
 
   if (makensis) {
@@ -299,7 +302,7 @@ async function main() {
     const uninstallLines = [
       ...uninstallFiles.map((rel) => `  Delete "$INSTDIR\\${nsisPath(rel)}"`),
       `  Delete "$INSTDIR\\resources\\install-locale.json"`,
-      `  Delete "$INSTDIR\\Uninstall Kaona Wheel.exe"`,
+      `  Delete "$INSTDIR\\Uninstall Kaolu Ring.exe"`,
       ...uninstallDirs.map((rel) => `  RMDir "$INSTDIR\\${nsisPath(rel)}"`),
       `  RMDir "$INSTDIR"`,
     ].join("\n");
@@ -307,18 +310,19 @@ async function main() {
     const nsiContent = `
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
-Name "Kaona Wheel"
+Name "Kaolu Ring"
 OutFile "${setupExePath.replace(/\\/g, "\\\\")}"
-InstallDir "$LOCALAPPDATA\\Programs\\Kaona Wheel"
-InstallDirRegKey HKCU "Software\\Kaona Wheel" "Install_Dir"
+InstallDir "$LOCALAPPDATA\\Programs\\Kaolu Ring"
+InstallDirRegKey HKCU "Software\\Kaolu Ring" "Install_Dir"
 RequestExecutionLevel user
 
 VIProductVersion "${pkg.version}.0"
-VIAddVersionKey /LANG=0 "ProductName" "Kaona Wheel"
+VIAddVersionKey /LANG=0 "ProductName" "Kaolu Ring"
 VIAddVersionKey /LANG=0 "CompanyName" "Kaonaya"
 VIAddVersionKey /LANG=0 "LegalCopyright" "Copyright © 2026 Kaonaya"
-VIAddVersionKey /LANG=0 "FileDescription" "Kaona Wheel Setup"
+VIAddVersionKey /LANG=0 "FileDescription" "Kaolu Ring Setup"
 VIAddVersionKey /LANG=0 "FileVersion" "${pkg.version}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${pkg.version}"
 
@@ -329,15 +333,18 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${pkg.version}"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 ; On a first
-; install "Run Kaona Wheel" is unchecked (the app starts global mouse/keyboard hooks and
-; several processes); it stays checked for an update, which closes Kaona Wheel first.
-; In silent mode (/S) this page does not exist: nothing is launched.
+; install "Run Kaolu Ring" is unchecked (the app starts global mouse/keyboard hooks and
+; several processes); it stays checked for an update, which closes Kaolu Ring first.
+; In silent mode (/S) this page does not exist: nothing is launched, except after an
+; update asked from the app itself (/REOPEN).
 Var IsUpdate
+Var Reopen
 
 ; Clean stop, no process is ever killed.
-; 1. Ask a running Kaona Wheel to quit by itself: it watches for this request file.
+; 1. Ask a running Kaolu Ring to quit by itself: it watches for this request file.
 ; 2. Wait until its executables are no longer in use (an .exe that runs cannot be opened for writing).
-; 3. Still in use after 10 s (older version, or busy): ask the user to quit it; in silent mode, give up.
+; 3. Still in use after 15 s (older version, or busy): ask the user to quit it; in silent mode, give up
+;    (/S alone). An update asked from the app always asks: it never stops without a word.
 !macro ProbeInUse FILE ID
   IfFileExists "\${FILE}" 0 probe_free_\${ID}
   ClearErrors
@@ -347,34 +354,54 @@ Var IsUpdate
   probe_free_\${ID}:
 !macroend
 
-!macro WaitAppClosed
-  IfFileExists "$APPDATA\\Kaona Wheel\\data\\*.*" 0 wac_start
-    FileOpen $R0 "$APPDATA\\Kaona Wheel\\data\\quit-request" w
+; The app watches its own data folder: "Kaolu Wheel", "Kao Wheel" and "Kaona Wheel" are those of its earlier names.
+!macro AskToQuit NAME ID
+  IfFileExists "$APPDATA\\\${NAME}\\data\\*.*" 0 ask_none_\${ID}
+    FileOpen $R0 "$APPDATA\\\${NAME}\\data\\quit-request" w
     FileWrite $R0 "setup"
     FileClose $R0
+  ask_none_\${ID}:
+!macroend
+
+!macro WaitAppClosed
+  !insertmacro AskToQuit "Kaolu Ring" new
+  !insertmacro AskToQuit "Kaolu Wheel" kaolu
+  !insertmacro AskToQuit "Kao Wheel" kao
+  !insertmacro AskToQuit "Kaona Wheel" kaona
   wac_start:
   StrCpy $R1 0
   wac_probe:
-    !insertmacro ProbeInUse "$INSTDIR\\Kaona Wheel.exe" app
+    !insertmacro ProbeInUse "$INSTDIR\\Kaolu Ring.exe" app
+    !insertmacro ProbeInUse "$INSTDIR\\Kaolu Wheel.exe" kaoluapp
+    !insertmacro ProbeInUse "$INSTDIR\\Kao Wheel.exe" kaoapp
+    !insertmacro ProbeInUse "$INSTDIR\\Kaona Wheel.exe" kaonaapp
     !insertmacro ProbeInUse "$INSTDIR\\resources\\app.asar.unpacked\\native\\wheel-hook.exe" hook
     !insertmacro ProbeInUse "$INSTDIR\\resources\\app\\native\\wheel-hook.exe" oldhook
     Goto wac_free
   wac_busy:
     IntOp $R1 $R1 + 1
-    IntCmp $R1 20 wac_ask 0 wac_ask
+    IntCmp $R1 30 wac_ask 0 wac_ask
     Sleep 500
     Goto wac_probe
   wac_ask:
+    StrCmp $Reopen "1" wac_box
     IfSilent wac_giveup
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Kaona Wheel est encore ouvert. Quittez-le depuis son icône près de l'horloge (clic droit, Quitter Kaona Wheel), puis cliquez sur Réessayer.$\\r$\\n$\\r$\\nKaona Wheel is still running. Quit it from its icon next to the clock (right-click, Quit Kaona Wheel), then click Retry." IDRETRY wac_start
+    wac_box:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Kaolu Ring est encore ouvert. Quittez-le depuis son icône près de l'horloge (clic droit, Quitter Kaolu Ring), puis cliquez sur Réessayer.$\\r$\\n$\\r$\\nKaolu Ring is still running. Quit it from its icon next to the clock (right-click, Quit Kaolu Ring), then click Retry." IDRETRY wac_start
   wac_giveup:
+    Delete "$APPDATA\\Kaolu Ring\\data\\quit-request"
+    Delete "$APPDATA\\Kaolu Wheel\\data\\quit-request"
+    Delete "$APPDATA\\Kao Wheel\\data\\quit-request"
     Delete "$APPDATA\\Kaona Wheel\\data\\quit-request"
     SetErrorLevel 2
-    Abort "Kaona Wheel is still running."
+    Abort "Kaolu Ring is still running."
   wac_free:
+  Delete "$APPDATA\\Kaolu Ring\\data\\quit-request"
+  Delete "$APPDATA\\Kaolu Wheel\\data\\quit-request"
+  Delete "$APPDATA\\Kao Wheel\\data\\quit-request"
   Delete "$APPDATA\\Kaona Wheel\\data\\quit-request"
 !macroend
-!define MUI_FINISHPAGE_RUN "$INSTDIR\\Kaona Wheel.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\\Kaolu Ring.exe"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
 !insertmacro MUI_PAGE_FINISH
 
@@ -400,7 +427,32 @@ Var IsUpdate
 
 Function .onInit
   ; An existing install (its folder is recorded before any file is copied) means an update.
-  ReadRegStr $IsUpdate HKCU "Software\\Kaona Wheel" "Install_Dir"
+  ReadRegStr $IsUpdate HKCU "Software\\Kaolu Ring" "Install_Dir"
+  ; Installed under an earlier name: updated in place, unless a folder was asked for (/D=).
+  StrCmp $IsUpdate "" 0 init_known
+    ReadRegStr $IsUpdate HKCU "Software\\Kaolu Wheel" "Install_Dir"
+    StrCmp $IsUpdate "" 0 init_earlier
+    ReadRegStr $IsUpdate HKCU "Software\\Kao Wheel" "Install_Dir"
+    StrCmp $IsUpdate "" 0 init_earlier
+    ReadRegStr $IsUpdate HKCU "Software\\Kaona Wheel" "Install_Dir"
+    StrCmp $IsUpdate "" init_known
+  init_earlier:
+    StrCmp $INSTDIR "$LOCALAPPDATA\\Programs\\Kaolu Ring" 0 init_known
+      StrCpy $INSTDIR $IsUpdate
+  init_known:
+  ; Update asked from the app: no page, and the app opens again at the end.
+  ClearErrors
+  \${GetOptions} "$CMDLINE" "/REOPEN" $0
+  IfErrors 0 init_update
+  ; Up to 2.8.0 the app opens the setup it downloaded without any option. It is known by its
+  ; folder, "kaona-wheel-update-" and six random characters (19 = length of that name).
+  \${GetFileName} "$EXEDIR" $0
+  StrCpy $0 $0 19
+  StrCmp $0 "kaona-wheel-update-" 0 init_done
+  init_update:
+    StrCpy $Reopen "1"
+    SetSilent silent
+  init_done:
   ; No language window (no LangDLL.dll written to %TEMP%): NSIS picks the language of the
   ; system among those below, English otherwise.
 FunctionEnd
@@ -410,17 +462,45 @@ Function FinishShow
     SendMessage $mui.FinishPage.Run 0x00F1 0 0 ; BM_SETCHECK, BST_UNCHECKED
 FunctionEnd
 
-; The install folder must be a dedicated "Kaona Wheel" folder (12 = length of "\\Kaona Wheel").
+; The install folder must be a dedicated "Kaolu Ring" folder (11 = length of "\\Kaolu Ring"),
+; or the folder of an earlier install: "Kaolu Wheel" and "Kaona Wheel" (12) or "Kao Wheel" (10).
 Function .onVerifyInstDir
+  StrCpy $0 $INSTDIR "" -11
+  StrCmp $0 "\\Kaolu Ring" dir_ok
   StrCpy $0 $INSTDIR "" -12
-  StrCmp $0 "\\Kaona Wheel" +2
+  StrCmp $0 "\\Kaolu Wheel" dir_ok
+  StrCmp $0 "\\Kaona Wheel" dir_ok
+  StrCpy $0 $INSTDIR "" -10
+  StrCmp $0 "\\Kao Wheel" dir_ok
     Abort
+  dir_ok:
 FunctionEnd
 
-Section "Kaona Wheel" SecMain
+Section "Kaolu Ring" SecMain
   !insertmacro WaitAppClosed
   SetOutPath "$INSTDIR"
   File /r "${unpackedDir.replace(/\\/g, "\\\\")}\\*.*"
+  ; Program, shortcuts and registry entries of the earlier names.
+  Delete "$INSTDIR\\Kaolu Wheel.exe"
+  Delete "$INSTDIR\\Uninstall Kaolu Wheel.exe"
+  Delete "$DESKTOP\\Kaolu Wheel.lnk"
+  Delete "$SMPROGRAMS\\Kaolu Wheel\\Kaolu Wheel.lnk"
+  RMDir "$SMPROGRAMS\\Kaolu Wheel"
+  DeleteRegKey HKCU "Software\\Kaolu Wheel"
+  DeleteRegKey HKCU "Software\\Classes\\kaoluwheel"
+  Delete "$INSTDIR\\Kao Wheel.exe"
+  Delete "$INSTDIR\\Uninstall Kao Wheel.exe"
+  Delete "$DESKTOP\\Kao Wheel.lnk"
+  Delete "$SMPROGRAMS\\Kao Wheel\\Kao Wheel.lnk"
+  RMDir "$SMPROGRAMS\\Kao Wheel"
+  DeleteRegKey HKCU "Software\\Kao Wheel"
+  DeleteRegKey HKCU "Software\\Classes\\kaowheel"
+  Delete "$INSTDIR\\Kaona Wheel.exe"
+  Delete "$INSTDIR\\Uninstall Kaona Wheel.exe"
+  Delete "$DESKTOP\\Kaona Wheel.lnk"
+  Delete "$SMPROGRAMS\\Kaona Wheel\\Kaona Wheel.lnk"
+  RMDir "$SMPROGRAMS\\Kaona Wheel"
+  DeleteRegKey HKCU "Software\\Kaona Wheel"
 
   ; Persist detected/chosen installer language into resources/app/install-locale.json
   StrCpy $0 "en"
@@ -457,42 +537,62 @@ Section "Kaona Wheel" SecMain
   FileWrite $1 '{"locale":"$0"}'
   FileClose $1
 
-  WriteRegStr HKCU "Software\\Kaona Wheel" "Install_Dir" "$INSTDIR"
-  ; Legacy key (<= 2.5.7 used "Kaona Wheel" with a space): drop it so only one entry shows.
+  WriteRegStr HKCU "Software\\Kaolu Ring" "Install_Dir" "$INSTDIR"
+  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluWheel"
+  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoWheel"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Wheel"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "DisplayName" "Kaona Wheel"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "Publisher" "Kaonaya"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "DisplayIcon" "$INSTDIR\\Kaona Wheel.exe,0"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "DisplayVersion" "${pkg.version}"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "UninstallString" '"$INSTDIR\\Uninstall Kaona Wheel.exe"'
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "QuietUninstallString" '"$INSTDIR\\Uninstall Kaona Wheel.exe" /S'
-  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "NoModify" 1
-  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel" "NoRepair" 1
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "DisplayName" "Kaolu Ring"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "Publisher" "Kaonaya"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "DisplayIcon" "$INSTDIR\\Kaolu Ring.exe,0"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "DisplayVersion" "${pkg.version}"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "UninstallString" '"$INSTDIR\\Uninstall Kaolu Ring.exe"'
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "QuietUninstallString" '"$INSTDIR\\Uninstall Kaolu Ring.exe" /S'
+  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "NoModify" 1
+  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing" "NoRepair" 1
 
-  WriteUninstaller "$INSTDIR\\Uninstall Kaona Wheel.exe"
+  WriteUninstaller "$INSTDIR\\Uninstall Kaolu Ring.exe"
 
-  CreateDirectory "$SMPROGRAMS\\Kaona Wheel"
-  CreateShortcut "$SMPROGRAMS\\Kaona Wheel\\Kaona Wheel.lnk" "$INSTDIR\\Kaona Wheel.exe" "" "$INSTDIR\\Kaona Wheel.exe" 0
-  CreateShortcut "$DESKTOP\\Kaona Wheel.lnk" "$INSTDIR\\Kaona Wheel.exe" "" "$INSTDIR\\Kaona Wheel.exe" 0
+  ; kaoluring:// opens the app. The address itself is not passed on: there is no %1.
+  WriteRegStr HKCU "Software\\Classes\\kaoluring" "" "URL:Kaolu Ring"
+  WriteRegStr HKCU "Software\\Classes\\kaoluring" "URL Protocol" ""
+  WriteRegStr HKCU "Software\\Classes\\kaoluring\\DefaultIcon" "" "$INSTDIR\\Kaolu Ring.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\kaoluring\\shell\\open\\command" "" '"$INSTDIR\\Kaolu Ring.exe"'
+
+  CreateDirectory "$SMPROGRAMS\\Kaolu Ring"
+  CreateShortcut "$SMPROGRAMS\\Kaolu Ring\\Kaolu Ring.lnk" "$INSTDIR\\Kaolu Ring.exe" "" "$INSTDIR\\Kaolu Ring.exe" 0
+  CreateShortcut "$DESKTOP\\Kaolu Ring.lnk" "$INSTDIR\\Kaolu Ring.exe" "" "$INSTDIR\\Kaolu Ring.exe" 0
+
+  StrCmp $Reopen "1" 0 +2
+    Exec '"$INSTDIR\\Kaolu Ring.exe"'
 SectionEnd
 
 Section "Uninstall"
   !insertmacro WaitAppClosed
-  ; User data (settings, Kaona ID session, clipboard history) is kept unless the user asks.
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Supprimer aussi vos réglages, votre session Kaona ID et l'historique du presse-papiers ?$\\r$\\nAlso delete your settings, Kaona ID session and clipboard history?" /SD IDNO IDNO keepUserData
+  ; User data (settings, Kaolu Account session, clipboard history) is kept unless the user asks.
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Supprimer aussi vos réglages, votre session du compte Kaolu et l'historique du presse-papiers ?$\\r$\\nAlso delete your settings, Kaolu Account session and clipboard history?" /SD IDNO IDNO keepUserData
+    RMDir /r "$APPDATA\\Kaolu Ring"
+    RMDir /r "$APPDATA\\Kaolu Wheel"
+    RMDir /r "$APPDATA\\Kao Wheel"
     RMDir /r "$APPDATA\\Kaona Wheel"
   keepUserData:
-  Delete "$DESKTOP\\Kaona Wheel.lnk"
-  Delete "$SMPROGRAMS\\Kaona Wheel\\Kaona Wheel.lnk"
-  RMDir "$SMPROGRAMS\\Kaona Wheel"
+  Delete "$DESKTOP\\Kaolu Ring.lnk"
+  Delete "$SMPROGRAMS\\Kaolu Ring\\Kaolu Ring.lnk"
+  RMDir "$SMPROGRAMS\\Kaolu Ring"
 ${uninstallLines}
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "electron.app.Kaolu Ring"
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Kaolu Ring"
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "electron.app.Kaolu Wheel"
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Kaolu Wheel"
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "electron.app.Kao Wheel"
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Kao Wheel"
   DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "electron.app.Kaona Wheel"
   DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Kaona Wheel"
-  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaonaWheel"
-  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Wheel"
-  DeleteRegKey HKCU "Software\\Kaona Wheel"
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "fr.lucasmoreau.kaona.wheel"
+  DeleteRegKey HKCU "Software\\Classes\\kaoluring"
+  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KaoluRing"
+  DeleteRegKey HKCU "Software\\Kaolu Ring"
 SectionEnd
 `;
     // BOM obligatoire : sans lui, NSIS lit le script en ANSI malgré « Unicode true » (accents cassés dans les boîtes).
@@ -501,16 +601,16 @@ SectionEnd
     console.log("✓ Installeur Windows créé avec succès :", setupExePath);
   }
 
-  // Sync Kaona Wheel.exe + resources/app.asar (+ app.asar.unpacked) to %LOCALAPPDATA%\Programs\Kaona Wheel if installed.
-  // Skipped with --no-kill or --no-sync: the installed app stays as the installer left it.
-  if (noSync) {
-    console.log("Installation locale laissée telle quelle (--no-kill / --no-sync).");
+  // Sync Kaolu Ring.exe + resources/app.asar (+ app.asar.unpacked) to %LOCALAPPDATA%\Programs\Kaolu Ring if installed.
+  // Only with --sync: otherwise the installed app stays as the installer left it.
+  if (!syncInstalled) {
+    console.log("Installation locale laissée telle quelle.");
   } else {
     try {
       const installedRootDir = path.join(
         process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
         "Programs",
-        "Kaona Wheel"
+        APP_NAME
       );
       const installedResourcesDir = path.join(installedRootDir, "resources");
       if (fs.existsSync(installedResourcesDir)) {

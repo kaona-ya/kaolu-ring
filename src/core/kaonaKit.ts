@@ -1,6 +1,6 @@
 /**
  * Typed bridge for Kaona Kit 1.3.0 (vendor/kaona-kit/1.3.0/).
- * 1.3.0: KaonaSons 1.1.0 filters every sound by its type (hover, click, toggles, notify,
+ * 1.3.0: KaonaSons 1.2.0 filters every sound by its type (hover, click, toggles, notify,
  * feedback, windows) inside jouer(); the app adds no filter of its own.
  * Never modifies the vendored kit files; exposes non-blocking wrappers for
  * KaonaSons and KaonaMotion with strict "0 ms" wheel guardrails.
@@ -25,7 +25,10 @@ export type KaonaSoundId =
   | "cancel"
   | "error"
   | "copy"
-  | "shutter";
+  | "shutter"
+  /** Wheel's own sounds (its collections): from one sector to the next, the wheel opens. */
+  | "step"
+  | "wheel-open";
 
 export interface KaonaSonsApi {
   version?: string;
@@ -50,9 +53,15 @@ export interface KaonaSonsApi {
         groups?: Partial<Record<KaonaSoundGroup, string>>;
       };
       groupes?: KaonaSoundGroup[];
+      /** Language of the texts the Kit writes itself. */
+      langue?: string;
+      /** false: no volume slider in the block (the app has its own). */
+      volume?: boolean;
       onChange?: (state: { coupe: boolean; groupes: string[] }) => void;
     }
   ) => { el: HTMLElement; refresh: () => void; destroy: () => void } | null;
+  /** kaona-sons-collections: Wheel's own sounds under the same ids, with the user's choices. */
+  collections?: (app?: string) => string;
 }
 
 /** The six sound types of the suite (kit 1.3.0), in display order. */
@@ -202,6 +211,13 @@ export function getKaonaMotion(): KaonaMotionApi | null {
   return ((globalThis as unknown as { KaonaMotion?: KaonaMotionApi }).KaonaMotion) ?? null;
 }
 
+/** Wheel's own sounds, in every window of the app (dashboard, wheel). */
+export function activateWheelSounds(): void {
+  try {
+    getKaonaSons()?.collections?.("wheel");
+  } catch {}
+}
+
 /** Non-blocking sound playback: never delays wheel action or IPC dispatch. */
 export function playKaonaSound(
   id: KaonaSoundId,
@@ -262,7 +278,7 @@ export function setKaonaSoundVolume(volume: number): number {
 }
 
 /**
- * 0 ms guard for Kaona Wheel (s13·w1):
+ * 0 ms guard for Kaolu Ring (s13·w1):
  * Calls KaonaMotion.flash(sectorEl) WITHOUT a callback so the action executes
  * immediately in parallel, never delayed by 180 ms.
  */

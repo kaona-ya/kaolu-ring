@@ -67,7 +67,7 @@ function harness(options: { start?: () => unknown; open?: () => unknown } = {}) 
       log.opened.push(url);
       if (options.open) await options.open();
     },
-    deviceName: () => "Kaona Wheel (test)",
+    deviceName: () => "Kaolu Ring (test)",
     onSession: (res: any) => {
       log.sessions.push(res);
     },
@@ -82,15 +82,15 @@ function harness(options: { start?: () => unknown; open?: () => unknown } = {}) 
 }
 
 async function checkFlow() {
-  assert.equal(approvalUrl(CODE, "en"), "https://id.example.com/approve#code=ABCD-EFGH");
-  assert.equal(approvalUrl(CODE, "fr"), "https://id.example.com/approve?lang=fr#code=ABCD-EFGH");
+  assert.equal(approvalUrl(CODE, "en"), "https://id.example.com/approve");
+  assert.equal(approvalUrl(CODE, "fr"), "https://id.example.com/approve?lang=fr");
   assert.equal(approvalUrl(CODE, "de"), approvalUrl(CODE, "en"), "La page n'existe qu'en anglais et en français");
 
   // Success: ask with the app's name, open the browser, wait, receive once.
   {
     const h = harness();
     assert.deepEqual(await h.flow.start("en"), { ok: true });
-    assert.deepEqual(h.log.requests[0], { route: "/v1/auth/device-code", body: { device: "Kaona Wheel (test)", app: "kaona-wheel" } });
+    assert.deepEqual(h.log.requests[0], { route: "/v1/auth/device-code", body: { device: "Kaolu Ring (test)", app: "kaona-wheel" } });
     assert.deepEqual(h.log.opened, [approvalUrl(CODE, "en")]);
     assert.ok(!h.log.opened[0].includes(POLL), "Le jeton de sondage n'est jamais dans l'URL");
     const state = h.flow.getState();
@@ -232,7 +232,7 @@ async function checkFlow() {
 /** The whole path through kaona-sync: stored token, restart, sign-out. */
 async function checkStoredSession() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kw-sso-"));
-  const userData = path.join(tmp, "Kaona Wheel");
+  const userData = path.join(tmp, "Kaolu Ring");
   const sessionFile = path.join(userData, "kaona-session.json");
   const fakeSafe = {
     isEncryptionAvailable: () => true,
@@ -241,13 +241,14 @@ async function checkStoredSession() {
   };
   const calls: Array<{ method: string; route: string; auth: string; body: any }> = [];
   let expiresAt: number = Date.now() + 90 * 86400000; // milliseconds, as kaona-api sends it
+  let serverEnd: unknown; // the end /v1/auth/me gives: it moves each time the session is used
   let logoutDown = false;
   const timers = fakeTimers();
   const opened: string[] = [];
   const intervals: ReturnType<typeof setInterval>[] = [];
   const realFetch = globalThis.fetch;
   const realSetInterval = globalThis.setInterval;
-  // @ts-expect-error test double: fake Kaona ID API
+  // @ts-expect-error test double: fake Kaolu Account API
   globalThis.fetch = async (url: string, init: any) => {
     const route = new URL(url).pathname;
     calls.push({ method: init.method, route, auth: init.headers.Authorization || "", body: init.body ? JSON.parse(init.body) : undefined });
@@ -256,6 +257,7 @@ async function checkStoredSession() {
     if (route === "/v1/auth/device-code/poll") return json({ token: TOKEN, user: USER, expiresAt });
     if (route === "/v1/auth/magic-link/verify") return json({ token: `${TOKEN}_mail`, user: USER, expiresAt });
     if (route === "/v1/auth/logout") return logoutDown ? json({ error: "down" }, 502) : json({ ok: true });
+    if (route === "/v1/auth/me") return json({ user: USER, session: { expiresAt: serverEnd } });
     return json({ values: {} });
   };
   // @ts-expect-error test double
@@ -357,6 +359,26 @@ async function checkStoredSession() {
     fs.rmSync(sessionFile, { force: true });
     expiresAt = Date.now() + 86400000;
 
+    // The file follows the end the server gives: a session in use outlives the date of its sign-in.
+    const soon = Date.now() + 60000;
+    await secrets.writeSealedJsonFile(sessionFile, { format: 2, token: TOKEN, user: USER, expiresAt: soon }, fakeSafe);
+    const storedEnd = async () => {
+      await secrets.flushPendingWrites();
+      return (await secrets.readSealedJsonFile(sessionFile, fakeSafe)).value.expiresAt;
+    };
+    const readRole = async (end: unknown) => {
+      serverEnd = end;
+      const used = create();
+      await used.init();
+      await used.refreshRole();
+      return storedEnd();
+    };
+    assert.equal(await readRole(undefined), soon, "Serveur sans date : la date gardée reste");
+    assert.equal(await readRole("bientôt"), soon, "Date illisible : la date gardée reste");
+    const later = Date.now() + 90 * 86400000;
+    assert.equal(await readRole(later), later, "La date du serveur remplace celle de la connexion");
+    fs.rmSync(sessionFile, { force: true });
+
     // Signing out, or signing in by e-mail, drops a browser attempt under way.
     const waiting = create();
     await waiting.startBrowserSignIn("en");
@@ -377,6 +399,225 @@ async function checkStoredSession() {
       calls.filter((c) => c.route.startsWith("/v1/auth/device-code")).every((c) => c.auth === ""),
       "Demande et sondage du code toujours sans jeton de session"
     );
+  } finally {
+    globalThis.fetch = realFetch;
+    globalThis.setInterval = realSetInterval;
+    for (const id of intervals) clearInterval(id);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Two accounts on one computer: nothing goes to the second without its own answer. */
+async function checkAccountSwitch() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kw-switch-"));
+  const userData = path.join(tmp, "Kaolu Ring");
+  const metaFile = path.join(userData, "kaona-sync-meta.json");
+  const readMeta = () => JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  const fakeSafe = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(Buffer.from(s, "utf8").toString("base64").split("").reverse().join(""), "utf8"),
+    decryptString: (b: Buffer) => Buffer.from(b.toString("utf8").split("").reverse().join(""), "base64").toString("utf8"),
+  };
+  const account = (name: string) => ({ token: `tok_example_${name}_0123456789`, user: { id: `u_${name}`, email: `${name}@example.com` } });
+  const alice = account("alice");
+  const bob = account("bob");
+  let next = alice;
+  let refused = "";
+  let onRead: (() => unknown) | null = null;
+  const settings: Array<{ method: string; auth: string }> = [];
+  const intervals: ReturnType<typeof setInterval>[] = [];
+  const realFetch = globalThis.fetch;
+  const realSetInterval = globalThis.setInterval;
+  // @ts-expect-error test double: fake Kaolu Account API
+  globalThis.fetch = async (url: string, init: any) => {
+    const route = new URL(url).pathname;
+    const auth = init.headers.Authorization || "";
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+    if (route === "/v1/auth/magic-link/verify") return json(next);
+    if (route === "/v1/me/settings") {
+      settings.push({ method: init.method, auth });
+      if (refused && auth === `Bearer ${refused}`) return json({ error: "unauthorized" }, 401);
+      if (init.method === "GET" && onRead) {
+        const run = onRead;
+        onRead = null;
+        await run();
+      }
+    }
+    return json({ values: {} });
+  };
+  // @ts-expect-error test double
+  globalThis.setInterval = (...args: Parameters<typeof setInterval>) => {
+    const id = realSetInterval(...args);
+    intervals.push(id);
+    return id;
+  };
+  const create = () =>
+    createKaonaCloudSync({
+      app: { getPath: () => userData },
+      getConfig: () => ({ settings: {}, profiles: [], macros: [], snippets: [{ id: "s1", label: "Note", text: "texte de la première personne" }] }),
+      applyMergedConfig: () => {},
+      onStateChanged: () => {},
+      safeStorage: fakeSafe,
+      startupSettleMs: 0,
+    });
+  const sentBy = (who: { token: string }) => settings.filter((c) => c.auth === `Bearer ${who.token}`);
+  const signIn = async (cloud: any, who: typeof alice) => {
+    next = who;
+    assert.equal((await cloud.verifyMagicCode(who.user.email, "123456")).ok, true);
+    await secrets.flushPendingWrites();
+  };
+
+  try {
+    const cloud = create();
+    await signIn(cloud, alice);
+    assert.equal(cloud.getState().needsConsent, true, "Une nouvelle session demande l'accord");
+    await cloud.syncNow("manual");
+    assert.equal(cloud.getState().needsConsent, true, "« Synchroniser » ne vaut pas un accord");
+    assert.deepEqual(settings, [], "Rien n'est lu ni envoyé sans réponse");
+    await cloud.grantConsent();
+    assert.ok(sentBy(alice).some((c) => c.method === "PUT"), "Après un oui, la synchro part");
+    assert.equal(readMeta().lastAccountId, "u_alice");
+
+    // Signed out, then someone else, in the same run and after a restart.
+    await cloud.signOut();
+    await secrets.flushPendingWrites();
+    await signIn(cloud, bob);
+    assert.equal(cloud.getState().user.email, "bob@example.com", "La question peut nommer le compte");
+    for (const reason of ["auto", "startup", "periodic", "manual", "signin"]) await cloud.syncNow(reason);
+    const restarted = create();
+    await restarted.init();
+    assert.equal(restarted.getState().needsConsent, true);
+    assert.deepEqual(sentBy(bob), [], "Rien sur le second compte sans sa réponse");
+    await restarted.grantConsent();
+    assert.ok(sentBy(bob).some((c) => c.method === "PUT"));
+
+    // Another account signed in over an open, agreed session.
+    await signIn(restarted, alice);
+    assert.equal(restarted.getState().needsConsent, true, "L'accord ne passe pas d'un compte à l'autre");
+    await restarted.grantConsent();
+
+    // The server refuses the session: the agreement goes with it.
+    refused = alice.token;
+    await restarted.syncNow("manual");
+    assert.equal(restarted.getState().signedIn, false);
+    await secrets.flushPendingWrites();
+    assert.equal(readMeta().consentAt, null, "Session refusée : accord effacé");
+    refused = "";
+
+    // An agreement saved without its account is asked again.
+    await secrets.writeSealedJsonFile(path.join(userData, "kaona-session.json"), { format: 2, ...bob }, fakeSafe);
+    fs.writeFileSync(metaFile, JSON.stringify({ consentAt: new Date().toISOString() }));
+    const unnamed = create();
+    await unnamed.init();
+    assert.equal(unnamed.getState().needsConsent, true);
+
+    // "Don't sync": still signed in, nothing read nor sent, and the answer is kept.
+    settings.length = 0;
+    assert.equal((await unnamed.declineConsent()).ok, true);
+    assert.equal(unnamed.getState().signedIn, true, "Un refus ne déconnecte pas");
+    assert.equal(unnamed.getState().needsConsent, false, "La question ne revient pas");
+    for (const reason of ["auto", "startup", "periodic", "manual", "signin"]) await unnamed.syncNow(reason);
+    await secrets.flushPendingWrites();
+    const kept = create();
+    await kept.init();
+    await kept.syncNow("periodic");
+    assert.equal(kept.getState().signedIn, true);
+    assert.equal(kept.getState().needsConsent, false, "Le refus survit au redémarrage");
+    assert.deepEqual(settings, [], "Rien n'est lu ni envoyé après un refus");
+
+    // The refusal is for that account only, and a yes replaces it.
+    await signIn(kept, alice);
+    assert.equal(kept.getState().needsConsent, true, "Un autre compte a sa propre question");
+    assert.deepEqual(settings, []);
+    await signIn(kept, bob);
+    assert.equal(kept.getState().needsConsent, false);
+    await kept.grantConsent();
+    assert.ok(sentBy(bob).some((c) => c.method === "PUT"), "Un accord donné ensuite remplace le refus");
+    assert.equal(readMeta().declinedAccountId, null);
+
+    // Signing out forgets the refusal: the next sign-in is asked.
+    await kept.declineConsent();
+    assert.equal(readMeta().consentAt, null, "Un refus retire l'accord");
+    await kept.signOut();
+    assert.equal((await kept.declineConsent()).ok, false, "Sans session, rien à refuser");
+    await secrets.flushPendingWrites();
+    await signIn(kept, bob);
+    assert.equal(kept.getState().needsConsent, true, "Nouvelle connexion : question posée");
+
+    // A sync under way stops when the account changes: nothing is put under the new one.
+    const changing = create();
+    await changing.init();
+    settings.length = 0;
+    onRead = async () => {
+      await changing.signOut();
+      await signIn(changing, alice);
+    };
+    assert.equal((await changing.grantConsent()).ok, false);
+    assert.deepEqual(settings.filter((c) => c.method === "PUT"), [], "Aucun envoi après le changement de compte");
+    await changing.signOut();
+    await secrets.flushPendingWrites();
+  } finally {
+    globalThis.fetch = realFetch;
+    globalThis.setInterval = realSetInterval;
+    for (const id of intervals) clearInterval(id);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** No system keystore: the session token never stays readable on the disk. */
+async function checkNoKeystore() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kw-nokeys-"));
+  const userData = path.join(tmp, "Kaolu Ring");
+  const sessionFile = path.join(userData, "kaona-session.json");
+  fs.mkdirSync(userData, { recursive: true });
+  const token = "tok_example_without_keystore_0123456789";
+  const none = { isEncryptionAvailable: () => false };
+  const realFetch = globalThis.fetch;
+  const realSetInterval = globalThis.setInterval;
+  const intervals: ReturnType<typeof setInterval>[] = [];
+  // @ts-expect-error test double: fake Kaolu Account API
+  globalThis.fetch = async () => new Response(JSON.stringify({ token, user: USER, values: {} }), { status: 200 });
+  // @ts-expect-error test double
+  globalThis.setInterval = (...args: Parameters<typeof setInterval>) => {
+    const id = realSetInterval(...args);
+    intervals.push(id);
+    return id;
+  };
+  const create = () =>
+    createKaonaCloudSync({
+      app: { getPath: () => userData },
+      getConfig: () => ({ settings: {}, profiles: [], macros: [], snippets: [] }),
+      applyMergedConfig: () => {},
+      onStateChanged: () => {},
+      safeStorage: none,
+      startupSettleMs: 0,
+    });
+  const readable = () =>
+    fs.readdirSync(userData).filter((file) => fs.readFileSync(path.join(userData, file), "utf8").includes(token));
+
+  try {
+    const cloud = create();
+    await cloud.verifyMagicCode(USER.email, "123456");
+    await secrets.flushPendingWrites();
+    assert.equal(cloud.getState().signedIn, true, "La session vit en mémoire");
+    assert.ok(!fs.existsSync(sessionFile), "Sans coffre, aucun fichier de session");
+    await cloud.grantConsent();
+    await secrets.flushPendingWrites();
+    assert.deepEqual(readable(), [], "Aucun jeton lisible sur le disque");
+
+    for (const left of [JSON.stringify({ format: 2, token, user: USER }), `{"token":"${token}"`]) {
+      fs.writeFileSync(sessionFile, left);
+      const next = create();
+      await next.init();
+      assert.equal(next.getState().signedIn, false, "Un fichier en clair n'est pas repris sans coffre");
+      assert.ok(!fs.existsSync(sessionFile), "Il est retiré");
+    }
+
+    // A sealed file is kept for the day the keystore answers again.
+    const sealed = JSON.stringify({ "kaona-sealed-v1": "c2VhbGVk" });
+    fs.writeFileSync(sessionFile, sealed);
+    await create().init();
+    assert.equal(fs.readFileSync(sessionFile, "utf8"), sealed);
   } finally {
     globalThis.fetch = realFetch;
     globalThis.setInterval = realSetInterval;
@@ -406,20 +647,34 @@ function checkIpcAndTexts(root: string) {
     "Code d'appareil : jamais d'en-tête Authorization, même avec une session en mémoire"
   );
   const dashboard = fs.readFileSync(path.join(root, "src", "components", "StudioDashboard.tsx"), "utf8");
-  assert.ok(!dashboard.includes('settingsCategory === "kaona_cloud"'), "La connexion Kaona ID n'a plus de rubrique dans Wheel");
+  const accountSrc = fs.readFileSync(path.join(root, "src", "components", "KaonaAccount.tsx"), "utf8");
+  assert.ok(!dashboard.includes('settingsCategory === "kaona_cloud"'), "Le compte est un réglage de « Général », pas une rubrique");
+  assert.ok(dashboard.includes("<KaonaAccountSetting") && dashboard.includes("<KaonaAccountQuestions"), "Réglage et questions affichés");
+  for (const channel of ["declineConsent", "answerFirstSync", "signOut"]) assert.ok(handlers[`kaonaAccount:${channel}`], channel);
+  assert.equal(accountSrc.split("wheelBridge.signOutKaonaAccount()").length, 2, "Un seul bouton déconnecte, « ne pas synchroniser » n'en est pas un");
+  for (const used of ["startKaonaBrowserSignIn(locale)", "declineKaonaSyncConsent()", "grantKaonaSyncConsent()", 'answerKaonaFirstSync("account")', 'answerKaonaFirstSync("device")'])
+    assert.ok(accountSrc.includes(`wheelBridge.${used}`), used);
   assert.ok(
     dashboard.includes('if (kaonaAccount.signedIn && browserWaitRef.current) showToast(ta(locale, "signedInToast"));'),
     "Approuvé dans le navigateur : la fenêtre le confirme"
   );
 
+  for (const file of ["src/web/webDemo.ts", "src/bridge/wheelBridge.ts"])
+    assert.match(fs.readFileSync(path.join(root, file), "utf8"), /getKaonaAccountState: async \(\) => \(\{[^}]*cloudDisabled: true/, `Démo web sans compte (${file})`);
+
   const keys = Object.keys(ACCOUNT_TEXTS.en) as AccountTextKey[];
   for (const locale of SUPPORTED_LOCALES) {
     const dict = ACCOUNT_TEXTS[locale];
-    assert.deepEqual(Object.keys(dict).sort(), [...keys].sort(), `Textes Kaona ID complets (${locale})`);
+    assert.deepEqual(Object.keys(dict).sort(), [...keys].sort(), `Textes Kaolu Account complets (${locale})`);
     for (const key of keys) assert.ok(dict[key].trim(), `${locale}.${key} vide`);
-    assert.ok(dict.browserManual.includes("{page}") && dict.withheld.includes("{n}"), `Variables conservées (${locale})`);
-    if (locale !== "en") assert.notEqual(dict.browserDesc, ACCOUNT_TEXTS.en.browserDesc, `Traduit (${locale})`);
+    assert.ok(
+      dict.browserManual.includes("{page}") && dict.withheld.includes("{n}") && dict.firstDate.includes("{date}"),
+      `Variables conservées (${locale})`
+    );
+    // The title is the name of the service: "Kaolu Account" everywhere, "Compte Kaolu" in French.
+    if (locale !== "en") for (const key of keys.filter((k) => k !== "title")) assert.notEqual(dict[key], ACCOUNT_TEXTS.en[key], `Traduit (${locale}.${key})`);
   }
+  for (const locale of SUPPORTED_LOCALES) assert.equal(ACCOUNT_TEXTS[locale].title, locale === "fr" ? "Compte Kaolu" : "Kaolu Account");
   assert.ok(ta("ja", "browserManual", { page: "example.test/p" }).includes("example.test/p"));
   assert.equal(ta("xx" as any, "cancel"), "Cancel", "Repli sur l'anglais");
 }
@@ -427,5 +682,7 @@ function checkIpcAndTexts(root: string) {
 export async function checkBrowserSignIn(root: string): Promise<void> {
   await checkFlow();
   await checkStoredSession();
+  await checkAccountSwitch();
+  await checkNoKeystore();
   checkIpcAndTexts(root);
 }

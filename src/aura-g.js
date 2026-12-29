@@ -1,4 +1,4 @@
-/* Kaona — boutons « Aura », et sélecteur à bulle (.k-seg).
+/* Kaolu — boutons « Aura », et sélecteur à bulle (.k-seg).
    Un seul écouteur de chaque sorte pour toute la page. */
 (function () {
   // Aura : position du curseur sur le bouton (--mx, --my).
@@ -22,9 +22,13 @@
     if (instant) { void th.offsetWidth; th.style.transition = ""; }
   }
   // Une bulle neuve, ou dont la taille change (police chargée, onglet affiché), se place sans animer.
-  var ro = new ResizeObserver(function (es) { es.forEach(function (e) { place(e.target, true); }); });
+  // Les choix sont suivis aussi : une autre langue change leur largeur sans changer celle du sélecteur.
+  var ro = new ResizeObserver(function (es) {
+    new Set(es.map(function (e) { return e.target.closest(".k-seg"); })).forEach(function (s) { if (s) place(s, true); });
+  });
   function adopt() {
     document.querySelectorAll(".k-seg:not([data-k-seg])").forEach(function (s) { s.setAttribute("data-k-seg", ""); ro.observe(s); place(s, true); });
+    document.querySelectorAll(".k-seg > button:not([data-k-seg-b])").forEach(function (b) { b.setAttribute("data-k-seg-b", ""); ro.observe(b); });
   }
   // L'appli change aria-checked/aria-pressed (React, Vue ou à la main) : la bulle suit.
   new MutationObserver(function (ms) {

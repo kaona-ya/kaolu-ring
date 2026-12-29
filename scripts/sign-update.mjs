@@ -1,16 +1,15 @@
 #!/usr/bin/env node
-// Ed25519 signature of Kaona Wheel installers (format: electron/update-signature.cjs).
+// Ed25519 signature of Kaolu Ring installers (format: electron/update-signature.cjs).
 //
 // For each installer, writes `<installer>.sig`: one line of 128 hex chars, the
 // signature of `kaona-wheel-update:v2:version:<version>:sha256:<sha-256 hex>`.
 // Publish it in kaona-api next to the installer (PUT files/<installer>.sig).
 //
-// Private key: the offline key of the Kaona Electron suite,
-// as a PKCS#8 PEM file or a 32-byte seed in hex. Read in this order, with no default location:
+// Private key: the offline key of the Kaolu Electron suite,
+// as a PKCS#8 PEM file or a file holding a 32-byte seed in hex. Always read from a file, in this order, with no default location:
 //   1. --key-file <path>
-//   2. env KAONA_UPDATE_SIGNING_KEY (path to the key file, same name as Kaona Files)
-//   3. env KAONA_WHEEL_UPDATE_PRIVATE_KEY (the seed itself, 64 hex chars)
-//   4. env KAONA_WHEEL_UPDATE_PRIVATE_KEY_FILE (path to a file holding the PEM or the seed)
+//   2. env KAONA_UPDATE_SIGNING_KEY (path to the key file, same name as Kaolu Files)
+//   3. env KAONA_WHEEL_UPDATE_PRIVATE_KEY_FILE (path to a file holding the PEM or the seed)
 // None set: the script stops. The key is never printed. Before writing anything, the script checks that it matches
 // UPDATE_PUBLIC_KEY_HEX in electron/update-signature.cjs: a wrong key would make
 // every update refused.
@@ -42,7 +41,7 @@ function embeddedPublicKeyHex() {
   return sig.UPDATE_PUBLIC_KEY_HEX.toLowerCase();
 }
 
-export const KEY_SOURCES = ["--key-file", "KAONA_UPDATE_SIGNING_KEY", "KAONA_WHEEL_UPDATE_PRIVATE_KEY", "KAONA_WHEEL_UPDATE_PRIVATE_KEY_FILE"];
+export const KEY_SOURCES = ["--key-file", "KAONA_UPDATE_SIGNING_KEY", "KAONA_WHEEL_UPDATE_PRIVATE_KEY_FILE"];
 
 function readKeyFile(file, source) {
   try {
@@ -57,7 +56,6 @@ export function readKeyMaterial(keyFile, env = process.env) {
   const val = (name) => String(env[name] || "").trim();
   if (keyFile) return readKeyFile(keyFile, "--key-file");
   if (val("KAONA_UPDATE_SIGNING_KEY")) return readKeyFile(val("KAONA_UPDATE_SIGNING_KEY"), "KAONA_UPDATE_SIGNING_KEY");
-  if (val("KAONA_WHEEL_UPDATE_PRIVATE_KEY")) return val("KAONA_WHEEL_UPDATE_PRIVATE_KEY");
   if (val("KAONA_WHEEL_UPDATE_PRIVATE_KEY_FILE")) {
     return readKeyFile(val("KAONA_WHEEL_UPDATE_PRIVATE_KEY_FILE"), "KAONA_WHEEL_UPDATE_PRIVATE_KEY_FILE");
   }

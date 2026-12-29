@@ -25,15 +25,23 @@ const { promisify } = require("util");
 const { spawn, execFile } = require("child_process");
 const execFileAsync = promisify(execFile);
 const { DEFAULT_CONFIG, DEFAULT_SECONDARY_TRIGGER, usesWindowsKey } = require("./default-config.cjs");
+const { openPathOrSay } = require("./open-path.cjs");
+const { localPhrase } = require("./native-phrases.cjs");
+const { gestureOffset } = require("./pointer-offset.cjs");
 const configGuard = require("./config-guard.cjs");
+const fileOpenGuard = require("./file-open-guard.cjs");
 const localSecrets = require("./local-secrets.cjs");
-const { createClipboardApi } = require("./clipboard-async.cjs");
+const { createClipboardApi, isConfidentialFormat } = require("./clipboard-async.cjs");
+const { createSelectionProbe, describeNoSelection } = require("./selection-probe.cjs");
 const { createClipboardStore, dropExpiredClipboardItems } = require("./clipboard-manager.cjs");
 const { watchInstallerQuitRequest } = require("./installer-quit.cjs");
 const { killProcess: killProcessByPid } = require("./kill-process.cjs");
 const { createLanShareService, pickLanIpv4 } = require("./lan-share.cjs");
 const { createUpdaterService } = require("./updater.cjs");
 const { createApprovalStore } = require("./approval-store.cjs");
+const { createSafeJsonStore } = require("./safe-json-store.cjs");
+const { createPersistentSaver } = require("./persistent-saver.cjs");
+const { buildRecoveryNotice, buildSaveFailureNotice } = require("./recovery-notice.cjs");
 const {
   createAppPageMatcher,
   installNavigationGuards,
@@ -58,6 +66,8 @@ const { registerShortcutsIpc } = require("./ipc/shortcuts-ipc.cjs");
 const { isTrustedUpdateDownloadUrl } = require("./update-signature.cjs");
 const {
   createLaunchGuard,
+  elevatedChildEnv,
+  launchRefusedMessage,
   createDaemonRefusalLatch,
   whenPagesLoaded,
   verifyDaemonIntegrity,
@@ -72,6 +82,9 @@ const {
 // Promise-based clipboard (Electron 44+ API, old API as fallback): see clipboard-async.cjs
 const clip = createClipboardApi({ clipboard, nativeImage, ClipboardItem });
 
+const { apps: SUITE, slug: APP_SLUG, earlierNames: EARLIER_APP_NAMES } = require("./brand.json");
+const { APP_NAME, KEYCHAIN_NAME, findEarlierData, migrateUserData, userDataFolders, rebaseFile } = require("./user-data.cjs");
+const { findSuiteApp, SUITE_EXE_GROUPS } = require("./suite-apps.cjs");
 const { getServices: getKaonaServices, osUrl } = require("./services.cjs");
 const SERVICES = getKaonaServices();
 const KAONA_OS_ORIGIN = SERVICES.osOrigin;
@@ -96,10 +109,50 @@ const {
   executeJogStep,
 } = require("./integrations-engine.cjs");
 
-app.setName("Kaona Wheel");
+app.setName(APP_NAME);
 if (process.platform === "win32") {
   app.setAppUserModelId("fr.lucasmoreau.kaona.wheel");
+} else {
+  // safeStorage names its key in the macOS Keychain and in the Linux secret store after the
+  // app, once, before "will-finish-launching". The name of that key never changes: with
+  // another one, the saved session and clipboard history could no longer be decrypted.
+  app.setName(KEYCHAIN_NAME);
+  app.once("will-finish-launching", () => app.setName(APP_NAME));
 }
+
+/** The earlier app that is still open, when chooseUserData() answers "blocked". */
+let openEarlierApp = "";
+
+/**
+ * Chooses the data folder, before anything reads it. Settings saved under one of the app's
+ * earlier names are copied first (user-data.cjs). "blocked": an app of an earlier name is still
+ * open and may be writing them, so nothing is copied and this start stops (see app.whenReady).
+ */
+function chooseUserData() {
+  const appData = app.getPath("appData");
+  const { current, earlier } = userDataFolders(appData);
+  if (app.commandLine.hasSwitch("user-data-dir")) return "custom";
+  const source = findEarlierData(appData);
+  if (!source) {
+    app.setPath("userData", current);
+    return "current";
+  }
+  // The single-instance lock belongs to a folder: each earlier app holds the one of its own.
+  for (const { name, dir } of earlier) {
+    if (!fs.existsSync(dir)) continue;
+    app.setPath("userData", dir);
+    if (!app.requestSingleInstanceLock()) {
+      openEarlierApp = name;
+      return "blocked";
+    }
+    app.releaseSingleInstanceLock();
+  }
+  const result = migrateUserData(appData, source);
+  if (result.error) console.error("[Kaolu Ring] Settings not copied, the earlier folder stays in use:", result.error);
+  app.setPath("userData", result.dir);
+  return result.status;
+}
+const userDataStatus = chooseUserData();
 // Memory savings that keep Chromium's process boundaries intact. The GPU,
 // network and audio services stay in their own sandboxed processes and site
 // isolation stays on: do not re-add in-process-gpu, NetworkServiceInProcess2,
@@ -128,9 +181,9 @@ const APP_STARTED_AT = new Date().toISOString();
 const APP_STARTED_AT_MS = Date.now();
 const APP_BOOT_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "2.6.1";
+    return JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "2.12.1";
   } catch {
-    return "2.6.1";
+    return "2.12.1";
   }
 })();
 
@@ -163,16 +216,12 @@ function performCleanRelaunch() {
     if (mediaPollTimer) clearInterval(mediaPollTimer);
     if (daemonWatchdogTimer) clearInterval(daemonWatchdogTimer);
     lanShareService.close();
-    if (hookProc && !hookProc.killed) {
-      try {
-        hookProc.kill();
-      } catch {}
-    }
+    const daemonStopped = stopNativeDaemon();
     try {
       app.releaseSingleInstanceLock();
     } catch {}
     app.relaunch();
-    setTimeout(() => app.exit(0), 60);
+    Promise.all([daemonStopped, sleepMs(60)]).then(() => app.exit(0));
   } catch {}
 }
 
@@ -200,6 +249,7 @@ let mediaPollTimer = null;
 let pomodoroTimer = null;
 let cachedInstalledApps = null;
 let suppressClipboardWatchUntil = 0;
+let keepClipboardConfidentialUntil = 0;
 let kaonaCloudSync = null;
 let suppressCloudMark = false;
 const lanShareService = createLanShareService({
@@ -264,8 +314,10 @@ const exeIconCache = new Map();
 // ─── Single Instance Lock ────────────────────────────────────────────────────
 // False until app.whenReady has passed the Administrator-mode check.
 let appStartupReady = false;
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
+const gotLock = userDataStatus !== "blocked" && app.requestSingleInstanceLock();
+if (userDataStatus === "blocked") {
+  // Explained once dialogs can open: see app.whenReady.
+} else if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
@@ -292,9 +344,12 @@ function getDataDir() {
   } catch {
     // Never inside the install folder once packaged: it is read-only in the
     // Microsoft Store (MSIX) package. Only `npm start` falls back to ./data.
-    const dir = app.isPackaged
-      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Kaona Wheel", "data")
-      : path.join(ROOT_DIR, "data");
+    let dir = path.join(ROOT_DIR, "data");
+    if (app.isPackaged) {
+      const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+      const dirs = [APP_NAME, ...EARLIER_APP_NAMES].map((name) => path.join(local, name, "data"));
+      dir = dirs.find((d) => fs.existsSync(d)) || dirs[0];
+    }
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
@@ -398,11 +453,12 @@ function buildIntegrationsRuntimeOpts() {
   };
 }
 
-function msgLocale(frText, enText) {
+/** Texte affiché, dans la langue de l'appli (voir native-phrases.cjs). */
+function msgLocale(frText, enText, ...values) {
   const loc = resolveEffectiveLocale(
     currentConfig && currentConfig.settings && currentConfig.settings.language
   );
-  return loc === "fr" ? frText : enText;
+  return localPhrase(loc, frText, enText, ...values);
 }
 
 // ─── Elevation (Windows) ─────────────────────────────────────────────────────
@@ -457,8 +513,14 @@ function isProcessElevated() {
     .catch(() => true);
 }
 
+/** Environment of the programs started here: cleaned unless this process is known to be a standard one. */
+async function childEnv() {
+  const standard = (await probeProcessElevation()) === "standard";
+  return standard ? process.env : elevatedChildEnv(process.env, windowsSystem32());
+}
+
 // One guard for every function that starts a program or opens a file with its
-// default program (launchTarget, Kaona apps, Kaona Capture, Kaona Player, git,
+// default program (launchTarget, Kaolu apps, Kaolu Capture, Kaolu Player, git,
 // files dropped on the wheel, recent files): refused while elevated.
 const launchGuard = createLaunchGuard({
   isElevated: () => isProcessElevated(),
@@ -483,12 +545,12 @@ function maybeWarnUipiBlockedInput() {
         label:
           installProtected === false
             ? msgLocale(
-                "Fenêtre Administrateur active · Kaona Wheel ne peut pas agir dessus (mode Administrateur : installation dans Program Files requise)",
-                "Administrator window active · Kaona Wheel cannot act on it (Administrator mode needs an installation under Program Files)"
+                "Fenêtre Administrateur active · Kaolu Ring ne peut pas agir dessus (mode Administrateur : installation dans Program Files requise)",
+                "Administrator window active · Kaolu Ring cannot act on it (Administrator mode needs an installation under Program Files)"
               )
             : msgLocale(
-                "Fenêtre Administrateur active · Relancez Kaona Wheel en Admin (Paramètres)",
-                "Administrator window active · Relaunch Kaona Wheel as Admin in Settings"
+                "Fenêtre Administrateur active · Relancez Kaolu Ring en Admin (Paramètres)",
+                "Administrator window active · Relaunch Kaolu Ring as Admin in Settings"
               ),
         icon: "Shield",
       });
@@ -708,10 +770,8 @@ function deepMergeConfig(saved, opts = {}) {
     settings: mergedSettings,
     profiles: mergedProfiles,
     deletedProfileIds: Array.from(deletedSet),
-    snippets:
-      Array.isArray(saved.snippets) && saved.snippets.length > 0
-        ? saved.snippets
-        : base.snippets || [],
+    // An empty list is a choice: the texts that come with the app are only for the first start.
+    snippets: Array.isArray(saved.snippets) ? saved.snippets : base.snippets || [],
     macros: mergedMacros,
     scratchpad: saved.scratchpad || base.scratchpad,
     eyedropperHistory: Array.isArray(saved.eyedropperHistory)
@@ -729,28 +789,89 @@ function readImportedJsonFile(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function loadConfig() {
-  try {
-    const p = getConfigPath();
-    if (fs.existsSync(p)) {
-      const raw = JSON.parse(fs.readFileSync(p, "utf8"));
-      return deepMergeConfig(raw);
-    }
-  } catch (err) {
-    console.error("[Kaona Wheel] Failed to load config:", err);
-  }
-  return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+/** Configuration read from a file, or an exception when the content is not one. */
+function decodeConfigFile(raw) {
+  if (!configGuard.isSettingsFileContent(raw)) throw new Error("Not a Kaolu Ring configuration");
+  return deepMergeConfig(raw);
 }
 
-function persistConfig() {
-  try {
-    fs.writeFileSync(getConfigPath(), JSON.stringify(currentConfig, null, 2), "utf8");
-    if (kaonaCloudSync && !suppressCloudMark) {
-      kaonaCloudSync.markLocalConfigChanged(currentConfig);
-    }
-  } catch (err) {
-    console.error("[Kaona Wheel] Failed to save config:", err);
+/** Configuration made of what is still valid in a damaged file, or an exception. */
+function salvageConfigFile(raw) {
+  const parts = configGuard.validSettingsParts(raw);
+  if (!parts) throw new Error("Nothing valid in this file");
+  return deepMergeConfig(parts);
+}
+
+// Atomic writes, five backup copies, damaged file set aside: see safe-json-store.cjs.
+const configStore = createSafeJsonStore({
+  getPath: getConfigPath,
+  decode: (raw) => decodeConfigFile(raw),
+  salvage: (raw) => salvageConfigFile(raw),
+});
+let configLoadResult = null;
+
+function loadConfig(opts) {
+  configLoadResult = configStore.load(opts);
+  if (configLoadResult.status !== "ok" && configLoadResult.status !== "missing") {
+    console.error("[Kaolu Ring] Unreadable settings file:", configLoadResult.status);
   }
+  return configLoadResult.value || JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+}
+
+/** True while another program holds the settings file: currentConfig is only a stand-in for it. */
+function isConfigWaiting() {
+  return Boolean(configLoadResult && configLoadResult.status === "busy");
+}
+
+const configSaver = createPersistentSaver({
+  save: ({ keepPrevious }) => configStore.save(currentConfig, 2, { keepPrevious }),
+  onSaved: ({ fromUser }) => {
+    if (kaonaCloudSync && fromUser) kaonaCloudSync.markLocalConfigChanged(currentConfig);
+  },
+  onFailing: () => showDataNotice(buildSaveFailureNotice((fr, en) => msgLocale(fr, en))),
+  onRecovered: () =>
+    broadcast("toast:notify", { label: msgLocale("Réglages enregistrés", "Settings saved"), icon: "CheckCircle2" }),
+  log: (err) => console.error("[Kaolu Ring] Failed to save config:", err),
+});
+
+/** keepPrevious: the settings being replaced always get their own backup copy (import, reset). */
+function persistConfig({ keepPrevious = false } = {}) {
+  // Nothing is written nor marked for sync until the user's file could be read.
+  if (isConfigWaiting()) return;
+  configSaver.persist({ keepPrevious, fromUser: !suppressCloudMark });
+}
+
+/** Sends currentConfig to everything that uses it. */
+function publishConfig() {
+  syncDaemonConfig();
+  rebuildTrayMenu();
+  const studioWin = studioWindow && !studioWindow.isDestroyed() ? studioWindow : null;
+  dockVisibility.onSettingChanged({ studioWin, studioVisible: Boolean(studioWin && studioWin.isVisible()) });
+  broadcast("config:updated", currentConfig);
+}
+
+/** Settings or pending approvals held by another program at startup: read again until they can be. */
+function followBusyFiles() {
+  if (!isConfigWaiting() && !approvalStore.isWaiting()) return;
+  setTimeout(() => {
+    if (isQuitting) return;
+    if (isConfigWaiting()) {
+      const config = loadConfig({ waitMs: 0 });
+      if (!isConfigWaiting()) {
+        currentConfig = config;
+        publishConfig();
+        // The Studio starts afresh: its Undo steps are about the stand-in.
+        if (studioWindow && !studioWindow.isDestroyed()) studioWindow.webContents.reload();
+        if (kaonaCloudSync) kaonaCloudSync.syncNow("startup").catch(() => {});
+      }
+    }
+    if (isConfigWaiting() || approvalStore.isWaiting()) return followBusyFiles();
+    if (notifyRestoredFiles()) return;
+    broadcast("toast:notify", {
+      label: msgLocale("Réglages relus, l'enregistrement reprend", "Settings read, saving again"),
+      icon: "CheckCircle2",
+    });
+  }, 2000);
 }
 
 // ─── Approval of actions that came from a file or from the cloud ─────────────
@@ -760,11 +881,50 @@ const approvalStore = createApprovalStore({
   getStorePath: () => path.join(getDataDir(), "pending-approvals.json"),
   configGuard,
   getConfig: () => currentConfig,
+  isConfigReady: () => !isConfigWaiting(),
   dialog,
   msgLocale: (fr, en) => msgLocale(fr, en),
   getParentWindow: () => studioWindow,
-  appName: "Kaona Wheel",
+  appName: APP_NAME,
 });
+
+let lastRestoreNotice = "";
+
+/** Says once, after startup, what happened to a damaged or busy file. False when there is nothing new to say. */
+function notifyRestoredFiles() {
+  const notice = buildRecoveryNotice(
+    { settings: configLoadResult, approvals: approvalStore.getLoadResult() },
+    {
+      msgLocale: (fr, en) => msgLocale(fr, en),
+      locale: resolveEffectiveLocale(currentConfig && currentConfig.settings && currentConfig.settings.language),
+    }
+  );
+  if (!notice || notice.message + notice.detail === lastRestoreNotice) return false;
+  lastRestoreNotice = notice.message + notice.detail;
+  showDataNotice(notice);
+  return true;
+}
+
+/** A message about the user's files, with a button to open their folder. */
+function showDataNotice(notice) {
+  const pages = [overlayWindow, studioWindow].map((w) => (w && !w.isDestroyed() ? w.webContents : null));
+  whenPagesLoaded(pages, () => {
+    if (isQuitting) return;
+    dialog
+      .showMessageBox({
+        type: "warning",
+        title: APP_NAME,
+        message: notice.message,
+        detail: notice.detail,
+        buttons: ["OK", msgLocale("Ouvrir le dossier", "Open the folder")],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      .then((res) => (res.response === 1 ? shell.openPath(getDataDir()) : null))
+      .catch(() => {});
+  });
+}
 
 function getLocallyTrustedFingerprints() {
   return approvalStore.getLocallyTrustedFingerprints();
@@ -875,6 +1035,7 @@ const CROSS_PLATFORM_EXE_GROUPS = [
   ["premiere pro", "adobe premiere pro"],
   ["afterfx", "adobe after effects"],
   ["lightroom", "adobe lightroom classic"],
+  ...SUITE_EXE_GROUPS,
 ];
 
 function exeTokensMatch(fgToken, patternRaw) {
@@ -1042,15 +1203,15 @@ function sendToDaemon(cmdObj) {
       hookProc.stdin.write(JSON.stringify(cmdObj) + "\n");
       return true;
     } catch (err) {
-      console.error("[Kaona Wheel] Daemon write error:", err);
+      console.error("[Kaolu Ring] Daemon write error:", err);
     }
   }
   return false;
 }
 
 // The daemons can read any SQLite file: only these fixed, read-only queries
-// (the Logi Options+ and Kaona Speech reads the Studio asks for) are ever sent
-// to them. No query may read another app's Kaona ID session, and Kaona Speech
+// (the Logi Options+ and Kaolu Voice reads the Studio asks for) are ever sent
+// to them. No query may read another app's Kaolu Account session, and Kaolu Voice
 // is asked for its eight shortcut keys only.
 const ALLOWED_SQLITE_QUERIES = new Set([KAONA_SPEECH_SHORTCUTS_SQL, "SELECT file FROM data LIMIT 1"]);
 
@@ -1230,7 +1391,7 @@ function startNativeDaemon() {
       if (result.refused) {
         // The watchdog comes back every 3 s: said once, and see createDaemonRefusalLatch.
         if (daemonRefusal.refuse(result.refused)) {
-          console.error("[Kaona Wheel] wheel-hook.exe not started in Administrator mode:", result.refused);
+          console.error("[Kaolu Ring] wheel-hook.exe not started in Administrator mode:", result.refused);
           notifyDaemonRefused(result.refused);
         }
         return;
@@ -1308,7 +1469,7 @@ function probeInstallProtected() {
 /**
  * Administrator mode needs an installation the standard account cannot
  * modify. Started elevated from a per-user folder (%LOCALAPPDATA%\Programs),
- * Kaona Wheel says why and quits before loading anything else. Resolves true
+ * Kaolu Ring says why and quits before loading anything else. Resolves true
  * when the start is refused.
  */
 async function refuseElevatedStartFromUserFolder() {
@@ -1324,11 +1485,38 @@ async function refuseElevatedStartFromUserFolder() {
   if (!reason) return false;
   const text = userWritableInstallMessage((fr, en) => msgLocale(fr, en));
   try {
-    dialog.showMessageBoxSync({ type: "warning", title: "Kaona Wheel", message: text.title, detail: text.detail, buttons: ["OK"] });
+    dialog.showMessageBoxSync({ type: "warning", title: APP_NAME, message: text.title, detail: text.detail, buttons: ["OK"] });
   } catch {}
   isQuitting = true;
   app.exit(0);
   return true;
+}
+
+/** Resolves true when icacls succeeded. */
+function runIcacls(args) {
+  return execFileAsync(path.join(windowsSystem32(), "icacls.exe"), args, { windowsHide: true, timeout: 15000 }).then(
+    () => true,
+    () => false
+  );
+}
+
+/**
+ * Administrator mode: copy of the downloaded setup in a folder only
+ * Administrators can write to, and the folder it must install into (the one
+ * this app runs from). `installDir` is empty when that folder is not protected.
+ */
+async function prepareAdminSetup(setupPath) {
+  const copy = await prepareElevatedDaemonCopy({
+    sourceExe: setupPath,
+    programFilesDir: await resolveProgramFilesDir(),
+    runIcacls,
+  });
+  if (!copy.ok) return copy;
+  let installDir = "";
+  try {
+    if (app.isPackaged && (await probeInstallProtected())) installDir = path.dirname(fs.realpathSync.native(process.execPath));
+  } catch {}
+  return { ...copy, installDir };
 }
 
 /**
@@ -1347,11 +1535,7 @@ async function resolveDaemonToStart(daemonSpec) {
     const copy = await prepareElevatedDaemonCopy({
       sourceExe: daemonSpec.bin,
       programFilesDir,
-      runIcacls: (args) =>
-        execFileAsync(path.join(windowsSystem32(), "icacls.exe"), args, { windowsHide: true, timeout: 15000 }).then(
-          () => true,
-          () => false
-        ),
+      runIcacls,
     });
     if (!copy.ok) {
       // whoami gave no answer, and Program Files refused the folder: not elevated after all.
@@ -1367,7 +1551,7 @@ async function resolveDaemonToStart(daemonSpec) {
     packaged: app.isPackaged,
   });
   if (!integrity.ok) return { refused: integrity.reason };
-  return { spec: { ...daemonSpec, bin: elevatedDaemonCopy.exePath } };
+  return { spec: { ...daemonSpec, bin: elevatedDaemonCopy.exePath, env: await childEnv() } };
 }
 
 // At startup the daemon is refused before the windows have loaded: wait for them.
@@ -1380,12 +1564,12 @@ function notifyDaemonRefused(reason) {
       broadcast("toast:notify", {
         label: modified
           ? msgLocale(
-              "Mode Administrateur : le module natif a été modifié, il n'est pas lancé. Réinstallez Kaona Wheel ou relancez-le normalement.",
-              "Administrator mode: the native module was modified and is not started. Reinstall Kaona Wheel or restart it normally."
+              "Mode Administrateur : le module natif a été modifié, il n'est pas lancé. Réinstallez Kaolu Ring ou relancez-le normalement.",
+              "Administrator mode: the native module was modified and is not started. Reinstall Kaolu Ring or restart it normally."
             )
           : msgLocale(
-              "Mode Administrateur : le module natif n'a pas pu être placé dans un dossier protégé, il n'est pas lancé. Relancez Kaona Wheel normalement.",
-              "Administrator mode: the native module could not be placed in a protected folder and is not started. Restart Kaona Wheel normally."
+              "Mode Administrateur : le module natif n'a pas pu être placé dans un dossier protégé, il n'est pas lancé. Relancez Kaolu Ring normalement.",
+              "Administrator mode: the native module could not be placed in a protected folder and is not started. Restart Kaolu Ring normally."
             ),
         icon: "Shield",
       });
@@ -1399,11 +1583,12 @@ function spawnNativeDaemon(daemonSpec) {
     daemonReady = false;
     hookStartedAt = Date.now();
     hookProc = spawn(daemonSpec.bin, daemonSpec.args, {
+      env: daemonSpec.env || process.env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
   } catch (err) {
-    console.error("[Kaona Wheel] Failed to spawn wheel-hook:", err);
+    console.error("[Kaolu Ring] Failed to spawn wheel-hook:", err);
     hookProc = null;
     setTimeout(() => {
       if (!isQuitting) startNativeDaemon();
@@ -1412,7 +1597,7 @@ function spawnNativeDaemon(daemonSpec) {
   }
 
   hookProc.on("error", (err) => {
-    console.error("[Kaona Wheel] wheel-hook error:", err);
+    console.error("[Kaolu Ring] wheel-hook error:", err);
   });
 
   hookProc.stdout.setEncoding("utf8");
@@ -1427,7 +1612,7 @@ function spawnNativeDaemon(daemonSpec) {
         const msg = JSON.parse(line);
         handleDaemonEvent(msg);
       } catch (e) {
-        console.error("[Kaona Wheel] Bad JSON from wheel-hook:", line);
+        console.error("[Kaolu Ring] Bad JSON from wheel-hook:", line);
       }
     }
   });
@@ -1443,13 +1628,40 @@ function spawnNativeDaemon(daemonSpec) {
     if (isQuitting) return;
     const verdict = daemonRestartPolicy.onExit(code, Date.now() - hookStartedAt);
     if (!verdict.restart) {
-      console.warn(`[Kaona Wheel] wheel-hook exited (${code}), not restarted: ${verdict.reason}`);
+      console.warn(`[Kaolu Ring] wheel-hook exited (${code}), not restarted: ${verdict.reason}`);
       return;
     }
-    console.warn(`[Kaona Wheel] wheel-hook exited (${code}), restarting in ${verdict.delayMs} ms...`);
+    console.warn(`[Kaolu Ring] wheel-hook exited (${code}), restarting in ${verdict.delayMs} ms...`);
     setTimeout(() => {
       if (!isQuitting) startNativeDaemon();
     }, verdict.delayMs);
+  });
+}
+
+// Time left to the native module to release what a macro holds and leave.
+const DAEMON_QUIT_MS = 600;
+
+/**
+ * Stops the native module: asked first, so that no key or mouse button stays pressed,
+ * then ended if it does not answer. Resolves once it is stopped.
+ */
+function stopNativeDaemon(proc = hookProc) {
+  if (!proc || proc.killed || proc.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {}
+      resolve();
+    }, DAEMON_QUIT_MS);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      proc.stdin.once("error", () => {});
+      proc.stdin.write(JSON.stringify({ cmd: "quit" }) + "\n");
+    } catch {}
   });
 }
 
@@ -1487,7 +1699,7 @@ async function safeInspectLogi(force = false) {
   return logiInspectPromise;
 }
 
-// Kaona Speech's own shortcuts, read the first time a Kaona Speech action needs
+// Kaolu Voice's own shortcuts, read the first time a Kaolu Voice action needs
 // them (the databases are never read on their own at startup).
 async function kaonaSpeechShortcutsOnDemand() {
   if (!liveState.logiSync || !logiSyncComplete) {
@@ -1507,17 +1719,17 @@ function handleDaemonEvent(msg) {
 
   switch (msg.ev) {
     case "guard_exit":
-      console.warn(`[Kaona Wheel] wheel-hook stopped by its resource guard: ${msg.message || ""}`);
+      console.warn(`[Kaolu Ring] wheel-hook stopped by its resource guard: ${msg.message || ""}`);
       broadcast("toast:notify", {
         label: msgLocale(
-          "Le module natif s'est arrêté : il utilisait trop de ressources. Relancez Kaona Wheel pour le remettre en marche.",
-          "The native module stopped because it was using too many resources. Restart Kaona Wheel to bring it back."
+          "Le module natif s'est arrêté : il utilisait trop de ressources. Relancez Kaolu Ring pour le remettre en marche.",
+          "The native module stopped because it was using too many resources. Restart Kaolu Ring to bring it back."
         ),
         icon: "Shield",
       });
       break;
     case "instance_conflict":
-      console.warn("[Kaona Wheel] wheel-hook not started: another one already runs for this profile");
+      console.warn("[Kaolu Ring] wheel-hook not started: another one already runs for this profile");
       break;
     case "ready":
       daemonReady = true;
@@ -1534,7 +1746,7 @@ function handleDaemonEvent(msg) {
         keyboardHook: msg.keyboardHook !== false,
       };
       if (msg.mouseHook === false || msg.keyboardHook === false) {
-        console.warn("[Kaona Wheel] wheel-hook started without its global hook:", msg.error || msg.hint || "");
+        console.warn("[Kaolu Ring] wheel-hook started without its global hook:", msg.error || msg.hint || "");
       } else {
         autoHookRestartTried = false;
       }
@@ -1553,8 +1765,8 @@ function handleDaemonEvent(msg) {
       sendToDaemon({ cmd: "get_media" });
       refreshRecentCapturesAsync();
       refreshRecentDownloadsAsync();
-      // Logi Options+ and Kaona Speech databases are read only when the Studio
-      // or a Kaona Speech action asks, never on their own at daemon start. A
+      // Logi Options+ and Kaolu Voice databases are read only when the Studio
+      // or a Kaolu Voice action asks, never on their own at daemon start. A
       // request made before the daemon was ready is completed now, 2.5 s later
       // so that the Logi Options+ agent has finished switching profiles.
       if (logiInspectAgainOnReady) {
@@ -1647,17 +1859,9 @@ function handleDaemonEvent(msg) {
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         const dip = getLiveCursorDipPoint(msg.x, msg.y);
         const b = liveState.overlayDisplayBounds;
-        const sf = liveState.overlayScaleFactor || 1;
         const localX = dip.x - b.x;
         const localY = dip.y - b.y;
-        const dx =
-          typeof msg.dx === "number"
-            ? msg.dx / sf
-            : localX - liveState.overlayRawCursorX;
-        const dy =
-          typeof msg.dy === "number"
-            ? msg.dy / sf
-            : localY - liveState.overlayRawCursorY;
+        const { dx, dy } = pointerOffset(msg, localX, localY);
         overlayWindow.webContents.send("overlay:dragDropRelease", {
           x: localX,
           y: localY,
@@ -1670,9 +1874,10 @@ function handleDaemonEvent(msg) {
     }
 
     case "clipboard_changed": {
-      liveState.lastClipboardConfidential = !!msg.confidential;
-      refreshClipboardTextCache(!!msg.confidential).catch(() => {});
-      captureClipboardSnapshotOnce(!!msg.confidential, typeof msg.ownerExe === "string" ? msg.ownerExe : "").catch(
+      const confidential = !!msg.confidential || Date.now() < keepClipboardConfidentialUntil;
+      liveState.lastClipboardConfidential = confidential;
+      refreshClipboardTextCache(confidential).catch(() => {});
+      captureClipboardSnapshotOnce(confidential, typeof msg.ownerExe === "string" ? msg.ownerExe : "").catch(
         () => {}
       );
       break;
@@ -1700,17 +1905,9 @@ function handleDaemonEvent(msg) {
             ? screen.screenToDipPoint({ x: msg.x, y: msg.y })
             : { x: msg.x, y: msg.y };
         const b = liveState.overlayDisplayBounds;
-        const sf = liveState.overlayScaleFactor || 1;
         const localX = dip.x - b.x;
         const localY = dip.y - b.y;
-        const dx =
-          typeof msg.dx === "number"
-            ? msg.dx / sf
-            : localX - liveState.overlayRawCursorX;
-        const dy =
-          typeof msg.dy === "number"
-            ? msg.dy / sf
-            : localY - liveState.overlayRawCursorY;
+        const { dx, dy } = pointerOffset(msg, localX, localY);
         overlayWindow.webContents.send("overlay:triggerUp", {
           x: localX,
           y: localY,
@@ -1730,17 +1927,9 @@ function handleDaemonEvent(msg) {
             ? screen.screenToDipPoint({ x: msg.x, y: msg.y })
             : { x: msg.x, y: msg.y };
         const b = liveState.overlayDisplayBounds;
-        const sf = liveState.overlayScaleFactor || 1;
         const localX = dip.x - b.x;
         const localY = dip.y - b.y;
-        const dx =
-          typeof msg.dx === "number" && !liveState.overlayLocked
-            ? msg.dx / sf
-            : localX - liveState.overlayRawCursorX;
-        const dy =
-          typeof msg.dy === "number" && !liveState.overlayLocked
-            ? msg.dy / sf
-            : localY - liveState.overlayRawCursorY;
+        const { dx, dy } = pointerOffset(msg, localX, localY, !liveState.overlayLocked);
         overlayWindow.webContents.send("overlay:mouseMove", {
           x: localX,
           y: localY,
@@ -1755,17 +1944,9 @@ function handleDaemonEvent(msg) {
       if (liveState.overlayOpen && overlayWindow && !overlayWindow.isDestroyed()) {
         const dip = getLiveCursorDipPoint(msg.x, msg.y);
         const b = liveState.overlayDisplayBounds;
-        const sf = liveState.overlayScaleFactor || 1;
         const localX = dip.x - b.x;
         const localY = dip.y - b.y;
-        const dx =
-          typeof msg.dx === "number" && !liveState.overlayLocked
-            ? msg.dx / sf
-            : localX - liveState.overlayRawCursorX;
-        const dy =
-          typeof msg.dy === "number" && !liveState.overlayLocked
-            ? msg.dy / sf
-            : localY - liveState.overlayRawCursorY;
+        const { dx, dy } = pointerOffset(msg, localX, localY, !liveState.overlayLocked);
         overlayWindow.webContents.send("overlay:wheelClick", {
           x: localX,
           y: localY,
@@ -1795,7 +1976,7 @@ function handleDaemonEvent(msg) {
         overlayWindow.webContents.send("overlay:wheelKey", { key: msg.key });
       }
       if (msg.key === "Escape") {
-        jsMacroAbort = true;
+        abortJsMacros();
         setOverlayClosedState();
       }
       break;
@@ -1856,6 +2037,7 @@ function handleDaemonEvent(msg) {
     }
 
     case "mouse_button_remap": {
+      liveState.draggedFiles = [];
       const fg = msg.fg || msg.foreground;
       if (fg && (fg.hwnd || fg.exeName || fg.pid)) {
         liveState.lastForeground = {
@@ -1935,6 +2117,8 @@ function handleDaemonEvent(msg) {
     }
 
     case "macro_state": {
+      // Stopped with the keyboard: the sequence played here stops too.
+      if (msg.reason === "emergency_escape") abortJsMacros();
       liveState.macro = {
         running: !!msg.running,
         macroId: msg.macroId || "",
@@ -2058,7 +2242,7 @@ function sendToDaemonForUser(cmdObj) {
   return true;
 }
 
-/** macOS: Accessibility granted to Kaona Wheel (no prompt). true elsewhere. */
+/** macOS: Accessibility granted to Kaolu Ring (no prompt). true elsewhere. */
 function isMacAccessibilityTrusted() {
   if (process.platform !== "darwin") return true;
   try {
@@ -2081,12 +2265,8 @@ function restartDaemonForNewHooks(timeoutMs = 6000) {
   if (daemonRestartForHooks) return daemonRestartForHooks;
   daemonRestartForHooks = (async () => {
     const proc = hookProc;
-    if (proc && !proc.killed) {
-      try {
-        proc.kill();
-      } catch {}
-    }
     const startedAt = Date.now();
+    await stopNativeDaemon(proc);
     // The old process is gone once hookProc changes or daemonReady drops.
     while (!isQuitting && hookProc === proc && proc && Date.now() - startedAt < 1500) {
       await sleepMs(50);
@@ -2100,6 +2280,14 @@ function restartDaemonForNewHooks(timeoutMs = 6000) {
 }
 
 // ─── Overlay Positioning & State Transitions ─────────────────────────────────
+function pointerOffset(msg, localX, localY, useNative = true) {
+  return gestureOffset(msg, {
+    live: { dx: localX - liveState.overlayRawCursorX, dy: localY - liveState.overlayRawCursorY },
+    scaleFactor: liveState.overlayScaleFactor,
+    useNative,
+  });
+}
+
 function getLiveCursorDipPoint(fallbackPhysX, fallbackPhysY) {
   try {
     const live = screen.getCursorScreenPoint();
@@ -2191,17 +2379,9 @@ function openOverlayAtDipPoint(dipX, dipY, ts, startLocked, extra = {}) {
 
   const rawCursorX = dipX - b.x;
   const rawCursorY = dipY - b.y;
-  const targetCenterX = currentConfig.settings.openAtCenterOfScreen
-    ? Math.round(b.width / 2)
-    : rawCursorX;
-  const targetCenterY = currentConfig.settings.openAtCenterOfScreen
-    ? Math.round(b.height / 2)
-    : rawCursorY;
-  const scale = Number(currentConfig.settings.wheelScale || 1.0);
-  const safeMargin = Math.round(270 * scale);
-
-  const centerX = Math.max(safeMargin, Math.min(b.width - safeMargin, targetCenterX));
-  const centerY = Math.max(safeMargin, Math.min(b.height - safeMargin, targetCenterY));
+  // The page keeps the wheel inside the screen: it knows the size of the wheel (placeWheel, wheelGeometry.ts).
+  const centerX = currentConfig.settings.openAtCenterOfScreen ? Math.round(b.width / 2) : rawCursorX;
+  const centerY = currentConfig.settings.openAtCenterOfScreen ? Math.round(b.height / 2) : rawCursorY;
 
   liveState.overlayRawCursorX = rawCursorX;
   liveState.overlayRawCursorY = rawCursorY;
@@ -2261,6 +2441,7 @@ function openOverlayAtDipPoint(dipX, dipY, ts, startLocked, extra = {}) {
     open: true,
     locked: !!startLocked,
     typingInTool: false,
+    screenScale: liveState.overlayScaleFactor || 1,
   });
 
   // Refresh live media, audio, sessions, open windows & endpoint list asynchronously
@@ -2276,6 +2457,7 @@ function openOverlayAtDipPoint(dipX, dipY, ts, startLocked, extra = {}) {
     rawCursorY,
     centerX,
     centerY,
+    view: { width: b.width, height: b.height },
     ts: ts || performance.now(),
     startLocked: !!startLocked,
     profile: {
@@ -2414,12 +2596,12 @@ async function connectBluetoothAudio(payload) {
   const devName = String((payload && payload.deviceName) || "").slice(0, 200);
   const devId = String((payload && payload.deviceId) || "").slice(0, 400);
   const setAsOutput = !(payload && payload.setAsOutput === false);
-  const shownName = devName || "Appareil Bluetooth";
+  const shownName = devName || msgLocale("Appareil Bluetooth", "Bluetooth device");
   if (!devName && !devId) {
-    broadcast("toast:notify", { label: "Aucun appareil Bluetooth choisi pour cette action", icon: "Bluetooth" });
+    broadcast("toast:notify", { label: msgLocale("Aucun appareil Bluetooth choisi pour cette action", "No Bluetooth device chosen for this action"), icon: "Bluetooth" });
     return { ok: false, status: "not_found" };
   }
-  broadcast("toast:notify", { label: `Connexion à ${shownName}…`, icon: "Bluetooth" });
+  broadcast("toast:notify", { label: msgLocale("Connexion à {0}…", "Connecting to {0}…", shownName), icon: "Bluetooth" });
   const resp = await requestFromDaemon(
     { cmd: "connect_bluetooth_device", deviceId: devId, deviceName: devName, setAsOutput },
     20000
@@ -2431,16 +2613,24 @@ async function connectBluetoothAudio(payload) {
   let label;
   if (ok) {
     label = setAsOutput
-      ? `${name} · Connecté, sortie audio : ${outputName || name}`
-      : `${name} · Connecté`;
+      ? msgLocale("{0} · Connecté, sortie audio : {1}", "{0} · Connected, audio output: {1}", name, outputName || name)
+      : msgLocale("{0} · Connecté", "{0} · Connected", name);
   } else if (status === "no_audio_output") {
-    label = `${name} : aucune sortie audio connue. Connectez-le une première fois depuis Windows.`;
+    label = msgLocale(
+      "{0} : aucune sortie audio connue. Connectez-le une première fois depuis Windows.",
+      "{0}: no known audio output. Connect it once from Windows.",
+      name
+    );
   } else if (status === "not_found") {
-    label = `${shownName} : appareil Bluetooth appairé introuvable`;
+    label = msgLocale("{0} : appareil Bluetooth appairé introuvable", "{0}: paired Bluetooth device not found", shownName);
   } else if (status === "timeout") {
-    label = `${name} : pas de réponse. Le casque est-il allumé et à portée ?`;
+    label = msgLocale(
+      "{0} : pas de réponse. Le casque est-il allumé et à portée ?",
+      "{0}: no response. Is the headset on and in range?",
+      name
+    );
   } else {
-    label = `Connexion à ${name} impossible`;
+    label = msgLocale("Connexion à {0} impossible", "Could not connect to {0}", name);
   }
   // The daemon also emits the refreshed audio device list after connecting.
   broadcast("toast:notify", { label, icon: ok ? "Headphones" : "Bluetooth" });
@@ -2455,6 +2645,9 @@ async function executeWheelAction(action, context = {}) {
       const keys = Array.isArray(action.keys) ? action.keys : [];
       if (keys.length > 0) {
         setOverlayClosedState({ immediateHide: true });
+        if (!(await ensureSensitiveApproved(configGuard.describeSensitiveAction(action)))) {
+          return { ok: false, blocked: true };
+        }
         maybeWarnUipiBlockedInput();
         sendToDaemon({ cmd: "send_chord", keys, delayBeforeMs: 30 });
       }
@@ -2466,8 +2659,7 @@ async function executeWheelAction(action, context = {}) {
       if (!(await ensureSensitiveApproved(configGuard.describeSensitiveAction(action)))) {
         return { ok: false, blocked: true };
       }
-      const clipText = (await clip.readText()) || "";
-      const rawText = String(action.text || "").replace(/\{clipboard\}/gi, clipText);
+      const rawText = await withClipboard(action.text);
       maybeWarnUipiBlockedInput();
       sendToDaemon({ cmd: "type_text", text: rawText, delayBeforeMs: 35 });
       return { ok: true };
@@ -2586,7 +2778,7 @@ async function executeWheelAction(action, context = {}) {
           targetUrl = (board && board.url) || (rn && rn.dashboardUrl) || "";
         }
         if (targetUrl) {
-          shell.openExternal(targetUrl).catch(() => {});
+          openLink(targetUrl).catch(() => {});
         }
         return { ok: !!targetUrl };
       }
@@ -2650,7 +2842,7 @@ async function executeWheelAction(action, context = {}) {
       if (id === "volume_mixer") {
         setOverlayClosedState({ immediateHide: true });
         if (process.platform === "win32") {
-          shell.openExternal("ms-settings:apps-volume").catch(async () => {
+          openLink("ms-settings:apps-volume").catch(async () => {
             if (await refuseLaunchWhenElevated()) return;
             try {
               spawn(path.join(windowsSystem32(), "SndVol.exe"), [], { detached: true, stdio: "ignore" }).unref();
@@ -2670,7 +2862,7 @@ async function executeWheelAction(action, context = {}) {
       if (id === "night_light_settings") {
         setOverlayClosedState({ immediateHide: true });
         if (process.platform === "win32") {
-          shell.openExternal("ms-settings:nightlight").catch(() => {});
+          openLink("ms-settings:nightlight").catch(() => {});
         } else if (process.platform === "darwin") {
           shell.openExternal("x-apple.systempreferences:com.apple.Displays-Settings.extension").catch(() => {});
         } else {
@@ -2683,14 +2875,15 @@ async function executeWheelAction(action, context = {}) {
       }
       if (id === "web_search_selection" || id === "translate_selection") {
         setOverlayClosedState({ immediateHide: true });
-        const sel = await probeSelectedTextPreservingClipboard();
+        const sel = await readSelectedTextOrNotify();
+        if (!sel) return { ok: false, reason: "no_selection" };
         const deeplTarget = resolveDeepLTargetLang(
           resolveEffectiveLocale(currentConfig && currentConfig.settings && currentConfig.settings.language)
         );
         const url =
           id === "translate_selection"
-            ? `https://www.deepl.com/translator#auto/${deeplTarget}/${encodeURIComponent(sel || "")}`
-            : `https://www.google.com/search?q=${encodeURIComponent(sel || "")}`;
+            ? `https://www.deepl.com/translator#auto/${deeplTarget}/${encodeURIComponent(sel)}`
+            : `https://www.google.com/search?q=${encodeURIComponent(sel)}`;
         shell.openExternal(url).catch(() => {});
         return { ok: true };
       }
@@ -2707,7 +2900,7 @@ async function executeWheelAction(action, context = {}) {
       if (settingsUriMap[id]) {
         setOverlayClosedState({ immediateHide: true });
         if (process.platform === "win32") {
-          shell.openExternal(settingsUriMap[id]).catch(() => {});
+          openLink(settingsUriMap[id]).catch(() => {});
         } else if (process.platform === "darwin") {
           const macPrefMap = {
             settings_bluetooth: "x-apple.systempreferences:com.apple.BluetoothSettings",
@@ -3021,6 +3214,7 @@ async function executeWheelAction(action, context = {}) {
       return await executeSelectionAction(action, {
         lastForeground: liveState.lastForeground,
         sendToDaemon,
+        readSelection: () => selectionProbe.readSelectedText(),
         rgbToOklch,
         broadcast,
         addRoadmapNote,
@@ -3129,7 +3323,7 @@ function findExecutableOnPath(cmdName) {
         : [];
   const pathDirs = String(process.env.PATH || "")
     .split(path.delimiter)
-    .filter(Boolean);
+    .filter((dir) => path.isAbsolute(dir));
   for (const dir of [...pathDirs, ...extraDirs]) {
     const full = path.join(dir, cmdName);
     try {
@@ -3137,6 +3331,14 @@ function findExecutableOnPath(cmdName) {
     } catch {}
   }
   return "";
+}
+
+/**
+ * Full path of a command-line program, "" when it is not installed. Windows
+ * would look for a bare name in the current folder before PATH.
+ */
+function programOnPath(name) {
+  return findExecutableOnPath(process.platform === "win32" ? `${name}.exe` : name);
 }
 
 function spawnFirstAvailableLinuxCmd(candidates) {
@@ -3198,6 +3400,12 @@ const BLOCKED_URL_SCHEMES = new Set([
 // Administrator mode: the only link schemes still opened.
 const ELEVATED_URL_SCHEMES = new Set(["http:", "https:", "mailto:"]);
 
+/** A text to type, where {clipboard} becomes what is copied, as it is. */
+async function withClipboard(text) {
+  const clipText = (await clip.readText()) || "";
+  return String(text || "").replace(/\{clipboard\}/gi, () => clipText);
+}
+
 async function launchTarget(action) {
   try {
     const kind = action.targetKind || "app";
@@ -3231,9 +3439,15 @@ async function launchTarget(action) {
       return { ok: false, blocked: true, reason: "elevated" };
     }
 
+    const open = (where) =>
+      openPathOrSay(where, {
+        shell,
+        locale: resolveEffectiveLocale(currentConfig?.settings?.language),
+        say: (label) => broadcast("toast:notify", { label, icon: "AlertTriangle" }),
+      });
+
     if (folderPath) {
-      await shell.openPath(folderPath);
-      return { ok: true };
+      return await open(folderPath);
     }
 
     if (kind === "special_folder") {
@@ -3242,44 +3456,11 @@ async function launchTarget(action) {
       } catch {
         target = path.join(os.homedir(), "Downloads");
       }
-      await shell.openPath(target);
-      return { ok: true };
+      return await open(target);
     }
 
     if (kind === "url") {
-      // "example.com", "localhost:3000" → https://… ; "mailto:", "spotify:", "x://" keep their scheme.
-      if (!/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(target)) {
-        target = "https://" + target;
-      }
-      let scheme = "";
-      try {
-        scheme = new URL(target).protocol.toLowerCase();
-      } catch {
-        return { ok: false, error: "INVALID_URL" };
-      }
-      // Elevated: a scheme handler can be registered by the standard account
-      // (HKCU) and would start as Administrator. Web and mail links only.
-      if (!ELEVATED_URL_SCHEMES.has(scheme) && (await isProcessElevated())) {
-        broadcast("toast:notify", {
-          label: msgLocale(
-            `Mode Administrateur : seuls les liens http, https et mailto s'ouvrent (schéma ${scheme} refusé).`,
-            `Administrator mode: only http, https and mailto links open (${scheme} scheme refused).`
-          ),
-          icon: "Shield",
-        });
-        return { ok: false, blocked: true, reason: "elevated" };
-      }
-      // Local files, network shares and script handlers are never opened
-      // through a "link" slice: use a file or folder slice for local paths.
-      if (BLOCKED_URL_SCHEMES.has(scheme)) {
-        broadcast("toast:notify", {
-          label: msgLocale(`Lien refusé (schéma ${scheme})`, `Link refused (${scheme} scheme)`),
-          icon: "AlertTriangle",
-        });
-        return { ok: false, blocked: true, reason: "scheme" };
-      }
-      await shell.openExternal(target);
-      return { ok: true };
+      return await openLink(target);
     }
 
     if (kind === "cli") {
@@ -3357,20 +3538,73 @@ async function launchTarget(action) {
     ) {
       spawnCrossPlatformApp(findExecutableOnPath(target), []);
     } else {
-      await shell.openPath(target);
+      return await open(target);
     }
     return { ok: true };
   } catch (err) {
-    console.error("[Kaona Wheel] launchTarget error:", err);
+    console.error("[Kaolu Ring] launchTarget error:", err);
     return { ok: false, error: String(err) };
   }
 }
 
-let jsMacroAbort = false;
+/**
+ * Opens a link of a slice, of the settings pages of the system or of
+ * private-integrations.json, with the schemes allowed here. Rejects when the
+ * system could not open it.
+ */
+async function openLink(link) {
+  // "example.com", "localhost:3000" → https://… ; "mailto:", "spotify:", "x://" keep their scheme.
+  const target = /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(link) ? String(link) : "https://" + link;
+  let scheme = "";
+  try {
+    scheme = new URL(target).protocol.toLowerCase();
+  } catch {
+    return { ok: false, error: "INVALID_URL" };
+  }
+  // Elevated: a scheme handler can be registered by the standard account
+  // (HKCU) and would start as Administrator. Web and mail links only.
+  if (!ELEVATED_URL_SCHEMES.has(scheme) && (await isProcessElevated())) {
+    broadcast("toast:notify", {
+      label: msgLocale(
+        "Mode Administrateur : seuls les liens http, https et mailto s'ouvrent (schéma {0} refusé).",
+        "Administrator mode: only http, https and mailto links open ({0} scheme refused).",
+        scheme
+      ),
+      icon: "Shield",
+    });
+    return { ok: false, blocked: true, reason: "elevated" };
+  }
+  // Local files, network shares and script handlers are never opened
+  // through a link: use a file or folder slice for local paths.
+  if (BLOCKED_URL_SCHEMES.has(scheme)) {
+    broadcast("toast:notify", {
+      label: msgLocale("Lien refusé (schéma {0})", "Link refused ({0} scheme)", scheme),
+      icon: "AlertTriangle",
+    });
+    return { ok: false, blocked: true, reason: "scheme" };
+  }
+  await shell.openExternal(target);
+  return { ok: true };
+}
+
+let jsMacroAbortedUpTo = 0;
+let jsMacroRun = 0;
+
+/** Stops every sequence started so far. The next one is not concerned. */
+function abortJsMacros() {
+  jsMacroAbortedUpTo = jsMacroRun;
+}
+
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 async function runSmartActionSequence(macro) {
-  jsMacroAbort = false;
+  // Linux plays a text key by key, which takes time: the next step waits for its end there,
+  // and a text waits for the end of the keys before it.
+  const typedSlowly = process.platform === "linux";
+  // Sent with each native step: the module refuses the late steps of a sequence that was stopped.
+  const sequence = ++jsMacroRun;
+  let refused = false;
+  const stopped = () => refused || sequence <= jsMacroAbortedUpTo;
   const macroId = macro.id || "smart_action";
   const loops =
     macro.playbackMode === "repeat_n" ? Math.max(1, Number(macro.repeatCount) || 1) : 1;
@@ -3385,12 +3619,12 @@ async function runSmartActionSequence(macro) {
 
   try {
     for (let iter = 1; iter <= loops; iter++) {
-      if (jsMacroAbort) break;
+      if (stopped()) break;
       liveState.macro.iteration = iter;
       broadcast("macro:state", liveState.macro);
 
       for (const step of macro.steps || []) {
-        if (jsMacroAbort) break;
+        if (stopped()) break;
         if (!step || typeof step !== "object") continue;
 
         if (step.type === "delay") {
@@ -3421,21 +3655,33 @@ async function runSmartActionSequence(macro) {
             type: "kaona_speech",
             mode: step.speechMode || "handsfree",
           });
-        } else if (step.type === "chord" && Array.isArray(step.keys)) {
+        } else if (step.type === "chord" && Array.isArray(step.keys) && !typedSlowly) {
           sendToDaemon({ cmd: "send_chord", keys: step.keys, delayBeforeMs: 10 });
-        } else if (step.type === "text") {
-          const clipText = (await clip.readText()) || "";
-          const expanded = String(step.text || "").replace(/\{clipboard\}/gi, clipText);
-          sendToDaemon({ cmd: "type_text", text: expanded, delayBeforeMs: 10 });
+        } else if (step.type === "text" && !typedSlowly) {
+          sendToDaemon({ cmd: "type_text", text: await withClipboard(step.text), delayBeforeMs: 10 });
         } else {
-          sendToDaemon({
-            cmd: "run_macro",
-            macroId: `${macroId}_step`,
-            mode: "once",
-            repeatCount: 1,
-            coordMode: macro.coordMode || "relative_cursor",
-            steps: [{ ...step, delayMs: 5 }],
-          });
+          const played = step.type === "text" ? { ...step, text: await withClipboard(step.text) } : step;
+          // A key or button held by this step stays held for the next ones. They wait for its end:
+          // without an answer, or once stopped there, the sequence goes no further.
+          const done = await requestFromDaemon(
+            {
+              cmd: "run_macro",
+              macroId: `${macroId}_step`,
+              mode: "once",
+              repeatCount: 1,
+              coordMode: macro.coordMode || "relative_cursor",
+              sequence,
+              steps: [{ ...played, delayMs: 5 }],
+            },
+            3000 + (typedSlowly && played.text ? played.text.length * 60 : 0)
+          );
+          refused = !done || Boolean(done.stopped);
+          if (!done && sequence > jsMacroAbortedUpTo) {
+            broadcast("toast:notify", {
+              label: msgLocale("Macro arrêtée : une étape n'a pas pu être jouée", "Macro stopped: a step could not be played"),
+              icon: "AlertTriangle",
+            });
+          }
         }
 
         const waitAfter =
@@ -3446,14 +3692,17 @@ async function runSmartActionSequence(macro) {
             : typeof step.delayMs === "number"
             ? step.delayMs
             : 35;
-        if (waitAfter > 0 && !jsMacroAbort) {
+        if (waitAfter > 0 && !stopped()) {
           await sleepMs(waitAfter);
         }
       }
     }
   } finally {
-    liveState.macro = { running: false, macroId, mode: "idle", iteration: 0 };
-    broadcast("macro:state", liveState.macro);
+    sendToDaemon({ cmd: "release_macro_inputs", sequence });
+    if (sequence === jsMacroRun) {
+      liveState.macro = { running: false, macroId, mode: "idle", iteration: 0 };
+      broadcast("macro:state", liveState.macro);
+    }
   }
 }
 
@@ -3472,7 +3721,7 @@ async function runMacroNative(macro) {
   const expandedSteps = macro.steps.map((s) => {
     let next = s;
     if (s.type === "text" && typeof s.text === "string") {
-      next = { ...next, text: s.text.replace(/\{clipboard\}/gi, clipText) };
+      next = { ...next, text: s.text.replace(/\{clipboard\}/gi, () => clipText) };
     }
     if (macro.macroType === "no_delay" && s.type !== "delay") {
       next = { ...next, delayMs: 12 };
@@ -3527,7 +3776,7 @@ async function performColorPick(format = "HEX", coords = null) {
   return { ok: true, entry };
 }
 
-// ─── Installed Start Menu / Applications & Kaona Ecosystem Bridge ────────────
+// ─── Installed Start Menu / Applications & Kaolu Ecosystem Bridge ────────────
 async function listInstalledStartMenuApps(forceRefresh = false) {
   if (cachedInstalledApps && !forceRefresh) return cachedInstalledApps;
 
@@ -3732,116 +3981,68 @@ function getKaonaEcosystemCatalog() {
   const candidates = [
     {
       id: "kaona-capture",
-      name: "Kaona Capture",
+      name: SUITE.clip,
       subtitle: isFr ? "Capture d'écran & Enregistreur vidéo" : "Screen Capture & Video Recorder",
       color: "#59ab4f",
-      paths: [path.join(localAppData, "Programs", "Kaona Capture", "Kaona Capture.exe")],
       webUrl: osUrl(SERVICES, "/kaona-capture"),
     },
     {
       id: "kaona-speech",
       aliases: ["kaona-flow"],
-      name: "Kaona Flow",
-      legacyNames: ["Kaona Speech"],
+      name: SUITE.voice,
       subtitle: isFr ? "Dictée vocale IA" : "AI voice dictation",
       color: "#d3d3d3",
-      paths: [
-        path.join(localAppData, "Programs", "Kaona Flow", "Kaona Flow.exe"),
-        path.join(localAppData, "Programs", "Kaona Speech", "Kaona Speech.exe"),
-      ],
       webUrl: osUrl(SERVICES, "/kaona-speech"),
     },
     {
       id: "kaona-darkroom",
-      name: "Kaona Frame",
-      legacyNames: ["Kaona Darkroom"],
+      name: SUITE.lab,
       subtitle: isFr ? "Chambre Noire Photo RAW & LUTs 33³" : "RAW Photo Darkroom & 3D LUTs",
       color: "#46675e",
-      paths: [
-        path.join(localAppData, "Kaona Frame", "kaona-darkroom.exe"),
-        path.join(localAppData, "Kaona Darkroom", "kaona-darkroom.exe"),
-        path.join(localAppData, "Programs", "Kaona Darkroom", "Kaona Darkroom.exe"),
-      ],
       webUrl: osUrl(SERVICES, "/kaona-darkroom"),
     },
     {
       id: "kaona-video",
-      name: "Kaona Player (Video)",
-      legacyNames: ["Kaona Player", "Kaona Video"],
+      name: `${SUITE.player} (Video)`,
       subtitle: isFr ? "Salle de Projection 4K HDR & Direct Play" : "4K HDR Cinema Player & Direct Play",
       color: "#736cc3",
-      paths: [
-        path.join(localAppData, "Kaona Player", "kaona-player.exe"),
-        path.join(localAppData, "Kaona Video", "kaona-video.exe"),
-        path.join(localAppData, "Programs", "Kaona Video", "Kaona Video.exe"),
-      ],
       webUrl: osUrl(SERVICES, "/kaona-video"),
     },
     {
       id: "kaona-music",
-      name: "Kaona Player (Music)",
-      legacyNames: ["Kaona Player", "Kaona Music"],
+      name: `${SUITE.player} (Music)`,
       subtitle: isFr ? "Lecteur Audio Hi-Res FLAC & DSP 10 bandes" : "Hi-Res FLAC Audio Player & 10-Band DSP",
       color: "#a14f6e",
-      paths: [
-        path.join(localAppData, "Kaona Player", "kaona-player.exe"),
-        path.join(localAppData, "Kaona Music", "kaona-app.exe"),
-        path.join(localAppData, "Programs", "Kaona", "Kaona.exe"),
-        path.join(localAppData, "Kaona", "Kaona.exe"),
-      ],
       webUrl: osUrl(SERVICES, "/kaona-music"),
     },
     {
       id: "kaona-sample",
-      name: "Kaona Frame (Grade)",
-      legacyNames: ["Kaona Sample"],
+      name: `${SUITE.lab} (Grade)`,
       subtitle: isFr ? "Étalonnage & LUTs .cube (Grade)" : "Color Grading & .cube LUTs (Grade)",
       color: "#5fa89b",
-      paths: [path.join(localAppData, "Programs", "Kaona Sample", "Kaona Sample.exe")],
       webUrl: osUrl(SERVICES),
     },
     {
       id: "kaona-pdf",
-      name: "Kaona Files",
-      legacyNames: ["Kaona PDF"],
+      name: SUITE.files,
       subtitle: isFr ? "Bibliothèque, PDF, Signatures & Compression" : "File Library, PDF, Signatures & Compression",
       color: "#a8ab4f",
-      paths: [
-        path.join(localAppData, "Programs", "Kaona Files", "Kaona Files.exe"),
-        path.join(localAppData, "Programs", "Kaona PDF", "Kaona PDF.exe"),
-      ],
       webUrl: osUrl(SERVICES, "/kaona-pdf"),
     },
     {
       id: "kaona-create",
-      name: "Kaona Frame (Animate)",
-      legacyNames: ["Kaona Create"],
+      name: `${SUITE.lab} (Animate)`,
       subtitle: isFr ? "Studio Animation & Création Visuelle (Animate)" : "Animation & Visual Creation Studio (Animate)",
       color: "#c88a55",
-      paths: [path.join(localAppData, "Programs", "Kaona Create", "Kaona Create.exe")],
       webUrl: osUrl(SERVICES),
     },
   ];
 
+  const places = { platform: process.platform, home: os.homedir(), localAppData };
   return candidates.map((item) => {
     const customPaths = Array.isArray(privExtraAppPaths[item.id]) ? privExtraAppPaths[item.id] : [];
-    const candidateBundleNames = [item.name, ...(item.legacyNames || [])];
-    const extraPaths =
-      process.platform === "darwin"
-        ? candidateBundleNames.flatMap((bn) => [
-            `/Applications/${bn}.app`,
-            path.join(os.homedir(), "Applications", `${bn}.app`),
-          ])
-        : process.platform === "linux"
-          ? [
-              `/usr/bin/${item.id}`,
-              `/opt/${item.id}/${item.id}`,
-              ...candidateBundleNames.map((bn) => `/opt/${bn}/${item.id}`),
-              path.join(os.homedir(), ".local", "bin", item.id),
-            ]
-          : [];
     const installedPath =
-      [...item.paths, ...customPaths, ...extraPaths].find((p) => p && fs.existsSync(p)) || null;
+      customPaths.find((p) => p && fs.existsSync(p)) || findSuiteApp(item.id, places);
     return {
       id: item.id,
       aliases: item.aliases || [],
@@ -3856,7 +4057,7 @@ function getKaonaEcosystemCatalog() {
 }
 
 async function launchKaonaEcosystemApp(appId) {
-  // Kaona apps run from %LOCALAPPDATA%\Programs (or a path from
+  // Kaolu apps run from %LOCALAPPDATA%\Programs (or a path from
   // private-integrations.json): never started by an elevated Wheel.
   if (await refuseLaunchWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
   const catalog = getKaonaEcosystemCatalog();
@@ -3876,58 +4077,23 @@ async function launchKaonaEcosystemApp(appId) {
 }
 
 // ─── Clipboard Preservation, Desktop Scenes & Smart File/Media Actions ───────
-/**
- * Snapshot of the clipboard taken before a selection probe (Ctrl+C) and the
- * matching restore. Only text or an image can be put back. Content a password
- * manager marked confidential is cleared instead of being written back in
- * clear text without its marker (the OS history would then record it).
- */
-async function snapshotClipboardForRestore() {
-  const snap = { text: "", image: null, confidential: false };
-  try {
-    const formats = (await clip.formats());
-    snap.confidential =
-      hasConfidentialElectronFormats(formats) || isConfidentialForegroundApp() || !!liveState.lastClipboardConfidential;
-    if (formats.some((f) => f.startsWith("image/"))) {
-      const img = await clip.readImage();
-      if (img) snap.image = img;
-    }
-    snap.text = (await clip.readText()) || "";
-  } catch {}
-  return snap;
-}
+// Every read of the user's selection goes through this probe (electron/selection-probe.cjs).
+const selectionProbe = createSelectionProbe({
+  clip,
+  requestFromDaemon,
+  getForeground: () => liveState.lastForeground,
+  suppressClipboardWatch: (untilMs) => {
+    suppressClipboardWatchUntil = untilMs;
+    // The restored content is announced as coming from this app: it stays confidential if it was.
+    if (liveState.lastClipboardConfidential) keepClipboardConfidentialUntil = untilMs;
+  },
+});
 
-async function restoreClipboardSnapshot(snap) {
-  try {
-    if (!snap || snap.confidential) clip.clear();
-    else if (snap.image) await clip.writeImage(snap.image);
-    else await clip.writeText(snap.text);
-  } catch {}
-}
-
-async function withPreservedClipboard(fn) {
-  suppressClipboardWatchUntil = Date.now() + 1400;
-  const snap = await snapshotClipboardForRestore();
-  try {
-    return await fn(snap.confidential ? "" : snap.text);
-  } finally {
-    await restoreClipboardSnapshot(snap);
-  }
-}
-
-async function probeSelectedTextPreservingClipboard() {
-  return withPreservedClipboard(async (fallbackText) => {
-    try {
-      await clip.writeText("");
-    } catch {}
-    sendToDaemon({
-      cmd: "copy_from_target",
-      hwnd: (liveState.lastForeground && liveState.lastForeground.hwnd) || 0,
-    });
-    await sleepMs(155);
-    const copied = ((await clip.readText()) || "").trim();
-    return copied || (fallbackText || "").trim();
-  });
+/** Selected text, or "" after telling the user why there is none. */
+async function readSelectedTextOrNotify() {
+  const sel = await selectionProbe.readSelectedText();
+  if (!sel.text) broadcast("toast:notify", { label: describeNoSelection(sel.status, msgLocale), icon: "AlertTriangle" });
+  return sel.text;
 }
 
 function findFfmpegBinary() {
@@ -3946,17 +4112,8 @@ function findFfmpegBinary() {
         }
       } catch {}
     }
-    const fallbacks = [
-      "C:\\ffmpeg\\bin\\ffmpeg.exe",
-    ];
-    for (const f of fallbacks) {
-      if (fs.existsSync(f)) return f;
-    }
-  } else {
-    const resolved = findExecutableOnPath("ffmpeg");
-    if (resolved) return resolved;
   }
-  return "ffmpeg";
+  return programOnPath("ffmpeg") || "ffmpeg";
 }
 
 async function executeDesktopScene(sceneId) {
@@ -4025,16 +4182,20 @@ async function executeDesktopScene(sceneId) {
   return { ok: false };
 }
 
+// Only reads the folder: no program named by the settings of the repository found there.
+const GIT_READ_ONLY = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath="];
+
 async function executeFileQuickAction(operation) {
   if (operation === "url_open_kaona_video") {
-    // Starts Kaona Player (or its fallback): refused as a whole while elevated.
+    // Starts Kaolu Player (or its fallback): refused as a whole while elevated.
     if (await refuseLaunchWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
-    const rawUrl = await probeSelectedTextPreservingClipboard();
+    const rawUrl = await readSelectedTextOrNotify();
+    if (!rawUrl) return { ok: false, reason: "no_selection" };
     const catalog = getKaonaEcosystemCatalog();
     const vid = catalog.find((c) => c.id === "kaona-video");
     if (vid && vid.installedPath && /^https?:\/\//i.test(rawUrl)) {
       spawnCrossPlatformApp(vid.installedPath, [rawUrl]);
-      broadcast("toast:notify", { label: "Flux ouvert dans Kaona Player", icon: "Play" });
+      broadcast("toast:notify", { label: msgLocale("Flux ouvert dans Kaolu Player", "Stream opened in Kaolu Player"), icon: "Play" });
       return { ok: true };
     }
     if (/^https?:\/\//i.test(rawUrl)) {
@@ -4049,31 +4210,43 @@ async function executeFileQuickAction(operation) {
     // "git" is looked up in PATH, which the standard account controls.
     if (await refuseLaunchWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
     try {
+      const git = programOnPath("git");
+      if (!git) return { ok: false, error: "git not found" };
       const cwdCandidates = [
         liveState.lastForeground.exePath ? path.dirname(liveState.lastForeground.exePath) : "",
         ROOT_DIR,
       ].filter(Boolean);
       const cwd = cwdCandidates.find((d) => fs.existsSync(path.join(d, ".git"))) || ROOT_DIR;
-      const { stdout: stOut } = await execFileAsync("git", ["status", "-sb"], {
+      // git exits with an error when no filter is set, which is the usual case.
+      const { stdout: filters } = await execFileAsync(git, ["config", "--show-scope", "--name-only", "--get-regexp", "^filter\\."], {
+        cwd,
+        windowsHide: true,
+        timeout: 3500,
+      }).catch((err) => {
+        if (err && err.code === 1) return { stdout: "" };
+        throw err;
+      });
+      if (/^(?:local|worktree)\s/m.test(filters)) return { ok: false, error: "This repository sets its own file filters" };
+      const { stdout: stOut } = await execFileAsync(git, [...GIT_READ_ONLY, "status", "-sb"], {
         cwd,
         windowsHide: true,
         timeout: 3500,
       });
-      const { stdout: diffOut } = await execFileAsync("git", ["diff", "--stat"], {
+      const { stdout: diffOut } = await execFileAsync(git, [...GIT_READ_ONLY, "diff", "--stat"], {
         cwd,
         windowsHide: true,
         timeout: 3500,
       });
       const summary = `# Repo: ${path.basename(cwd)}\n${stOut.trim()}\n${diffOut.trim()}`.trim();
       await clip.writeText(summary);
-      broadcast("toast:notify", { label: `Git Status copié (${path.basename(cwd)})`, icon: "GitBranch" });
+      broadcast("toast:notify", { label: msgLocale("Git Status copié ({0})", "Git status copied ({0})", path.basename(cwd)), icon: "GitBranch" });
       return { ok: true };
     } catch (err) {
       return { ok: false, error: String(err) };
     }
   }
 
-  const inputPath = await captureSelectedExplorerFilePath();
+  const { filePath: inputPath } = await captureSelectedExplorerFilePath();
   if (!inputPath || !fs.existsSync(inputPath)) {
     broadcast("toast:notify", {
       label: msgLocale(
@@ -4103,7 +4276,7 @@ async function executeFileQuickAction(operation) {
         const outPath = path.join(dir, `${base}_50pct${ext}`);
         const buf = /^\.png$/i.test(ext) ? resized.toPNG() : resized.toJPEG(88);
         fs.writeFileSync(outPath, buf);
-        broadcast("toast:notify", { label: `Créé : ${path.basename(outPath)}`, icon: "CheckCircle2" });
+        broadcast("toast:notify", { label: msgLocale("Créé : {0}", "Created: {0}", path.basename(outPath)), icon: "CheckCircle2" });
         return { ok: true, outPath };
       }
     }
@@ -4140,13 +4313,15 @@ async function executeFileQuickAction(operation) {
     }
 
     if (outPath && ffArgs.length > 0) {
-      broadcast("toast:notify", { label: `Traitement de ${path.basename(inputPath)}…`, icon: "RefreshCw" });
+      // ffmpeg sits in a folder the standard account can write to.
+      if (await refuseLaunchWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
+      broadcast("toast:notify", { label: msgLocale("Traitement de {0}…", "Processing {0}…", path.basename(inputPath)), icon: "RefreshCw" });
       await execFileAsync(ffmpeg, ffArgs, { windowsHide: true, timeout: 120000 });
-      broadcast("toast:notify", { label: `Prêt : ${path.basename(outPath)}`, icon: "CheckCircle2" });
+      broadcast("toast:notify", { label: msgLocale("Prêt : {0}", "Ready: {0}", path.basename(outPath)), icon: "CheckCircle2" });
       return { ok: true, outPath };
     }
   } catch (err) {
-    broadcast("toast:notify", { label: "Échec de la conversion média", icon: "AlertTriangle" });
+    broadcast("toast:notify", { label: msgLocale("Échec de la conversion média", "Media conversion failed"), icon: "AlertTriangle" });
     return { ok: false, error: String(err) };
   }
   return { ok: false };
@@ -4178,6 +4353,18 @@ const WINDOWS_ZIP_COMMAND =
   "$a = ConvertFrom-Json -InputObject $env:KW_ZIP_ARGS; " +
   "Compress-Archive -LiteralPath @($a.files) -DestinationPath $a.dest -Force";
 
+/**
+ * One command in Windows' own PowerShell. Its modules come from Windows only,
+ * never from the folders of the user; `env` is added to the environment.
+ */
+async function runPowerShell(command, { env = {}, ...options } = {}) {
+  return execFileAsync(
+    path.join(windowsSystem32(), "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", `$env:PSModulePath = "$PSHOME\\Modules"; ${command}`],
+    { encoding: "utf8", windowsHide: true, ...options, env: { ...(await childEnv()), ...env } }
+  );
+}
+
 async function executeDropFileAction(action) {
   const op = action.operation || "drop_shelf";
   let files = Array.isArray(action.filePaths)
@@ -4185,17 +4372,19 @@ async function executeDropFileAction(action) {
     : [];
   if (files.length === 0 && Array.isArray(liveState.draggedFiles) && liveState.draggedFiles.length > 0) {
     files = liveState.draggedFiles.filter((p) => p && fs.existsSync(p));
+    liveState.draggedFiles = [];
   }
+  const forSending = op === "localsend" || op === "lan_qr_share" || op === "scp_peer" || op.startsWith("scp_");
   if (files.length === 0) {
-    const captured = await captureSelectedExplorerFilePath();
+    const { filePath: captured } = await captureSelectedExplorerFilePath({ forSending });
     if (captured && fs.existsSync(captured)) files = [captured];
   }
   if (files.length === 0) {
-    broadcast("toast:notify", {
-      label: msgLocale("Aucun fichier détecté pour Drop2Wheel", "No file detected for Drop2Wheel"),
-      icon: "AlertTriangle",
-    });
-    return { ok: false, error: msgLocale("Aucun fichier", "No file") };
+    const label = forSending
+      ? msgLocale("Aucun fichier sélectionné", "No file selected")
+      : msgLocale("Aucun fichier détecté pour Drop2Wheel", "No file detected for Drop2Wheel");
+    broadcast("toast:notify", { label, icon: "AlertTriangle" });
+    return { ok: false, error: label };
   }
 
   const firstFile = files[0];
@@ -4205,7 +4394,7 @@ async function executeDropFileAction(action) {
     const res = await sendFileViaLocalSendOrMac({ filePath: firstFile, mode: "scp_peer" });
     if (res && res.ok) {
       broadcast("toast:notify", {
-        label: res.message || msgLocale(`Envoyé : ${baseName}`, `Sent: ${baseName}`),
+        label: res.message || msgLocale("Envoyé : {0}", "Sent: {0}", baseName),
         icon: "Laptop",
       });
     }
@@ -4221,11 +4410,8 @@ async function executeDropFileAction(action) {
       broadcast("toast:notify", {
         label:
           files.length > 1
-            ? msgLocale(
-                `${files.length} fichiers ajoutés au Tiroir Flottant`,
-                `${files.length} files added to Drop Shelf`
-              )
-            : msgLocale(`Tiroir Flottant : ${baseName}`, `Drop Shelf: ${baseName}`),
+            ? msgLocale("{0} fichiers ajoutés au Tiroir Flottant", "{0} files added to Drop Shelf", files.length)
+            : msgLocale("Tiroir Flottant : {0}", "Drop Shelf: {0}", baseName),
         icon: "FolderPlus",
       });
       return { ok: true, shelfFiles: liveState.shelfFiles };
@@ -4237,7 +4423,7 @@ async function executeDropFileAction(action) {
     case "copy_path":
       await clip.writeText(files.join("\n"));
       broadcast("toast:notify", {
-        label: msgLocale(`Chemin copié : ${baseName}`, `Path copied: ${baseName}`),
+        label: msgLocale("Chemin copié : {0}", "Path copied: {0}", baseName),
         icon: "CheckCircle2",
       });
       return { ok: true };
@@ -4247,7 +4433,7 @@ async function executeDropFileAction(action) {
       if (img && !img.isEmpty()) {
         await clip.writeImage(img);
         broadcast("toast:notify", {
-          label: msgLocale(`Image copiée : ${baseName}`, `Image copied: ${baseName}`),
+          label: msgLocale("Image copiée : {0}", "Image copied: {0}", baseName),
           icon: "Copy",
         });
         return { ok: true };
@@ -4261,7 +4447,7 @@ async function executeDropFileAction(action) {
       return { ok: true };
 
     case "open_kaona_app": {
-      // Starts a Kaona app, or the dropped file's default program.
+      // Starts a Kaolu app, or the dropped file's default program.
       if (await refuseLaunchWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
       const targetKey = action.targetAppId ? `kaona-${action.targetAppId}` : "kaona-darkroom";
       const catalog = getKaonaEcosystemCatalog();
@@ -4270,7 +4456,7 @@ async function executeDropFileAction(action) {
       );
       if (entry && entry.installedPath) {
         spawnCrossPlatformApp(entry.installedPath, [firstFile]);
-        broadcast("toast:notify", { label: `Ouvert dans ${entry.name}`, icon: "Sparkles" });
+        broadcast("toast:notify", { label: msgLocale("Ouvert dans {0}", "Opened in {0}", entry.name), icon: "Sparkles" });
         return { ok: true };
       }
       await shell.openPath(firstFile);
@@ -4282,13 +4468,13 @@ async function executeDropFileAction(action) {
         const st = fs.statSync(firstFile);
         if (st.isDirectory()) {
           await clip.writeText(`${baseName} (Dossier) — ${firstFile}`);
-          broadcast("toast:notify", { label: `Infos dossier copiées : ${baseName}`, icon: "Shield" });
+          broadcast("toast:notify", { label: msgLocale("Infos dossier copiées : {0}", "Folder info copied: {0}", baseName), icon: "Shield" });
           return { ok: true };
         }
         const sha = await computeFileSha256(firstFile);
         const human = formatBytesHuman(st.size);
         await clip.writeText(`${sha}  ${baseName} (${human})`);
-        broadcast("toast:notify", { label: `SHA-256 copié (${human}) · ${sha.slice(0, 12)}…`, icon: "Shield" });
+        broadcast("toast:notify", { label: msgLocale("SHA-256 copié ({0}) · {1}…", "SHA-256 copied ({0}) · {1}…", msgLocale(human, human.replace(/o$/, "B")), sha.slice(0, 12)), icon: "Shield" });
         return { ok: true, sha256: sha };
       } catch (err) {
         return { ok: false, error: String(err) };
@@ -4305,11 +4491,7 @@ async function executeDropFileAction(action) {
           // environment variable, so no quoting trick in a name can run code.
           const zipArgs = JSON.stringify({ files, dest: zipOut });
           if (zipArgs.length > 30000) throw new Error("Too many files for one archive");
-          await execFileAsync(
-            path.join(windowsSystem32(), "WindowsPowerShell", "v1.0", "powershell.exe"),
-            ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_ZIP_COMMAND],
-            { windowsHide: true, timeout: 60000, env: { ...process.env, KW_ZIP_ARGS: zipArgs } }
-          );
+          await runPowerShell(WINDOWS_ZIP_COMMAND, { timeout: 60000, env: { KW_ZIP_ARGS: zipArgs } });
         } else if (process.platform === "darwin" && files.length === 1 && fs.existsSync("/usr/bin/ditto")) {
           await execFileAsync("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", firstFile, zipOut], {
             timeout: 60000,
@@ -4323,10 +4505,10 @@ async function executeDropFileAction(action) {
             await execFileAsync(pyBin, ["-m", "zipfile", "-c", zipOut, ...files], { timeout: 60000 });
           }
         }
-        broadcast("toast:notify", { label: `Archive créée : ${path.basename(zipOut)}`, icon: "Archive" });
+        broadcast("toast:notify", { label: msgLocale("Archive créée : {0}", "Archive created: {0}", path.basename(zipOut)), icon: "Archive" });
         return { ok: true, outPath: zipOut };
       } catch (err) {
-        broadcast("toast:notify", { label: "Échec de la compression ZIP", icon: "AlertTriangle" });
+        broadcast("toast:notify", { label: msgLocale("Échec de la compression ZIP", "ZIP compression failed"), icon: "AlertTriangle" });
         return { ok: false, error: String(err) };
       }
     }
@@ -4345,7 +4527,7 @@ async function executeDropFileAction(action) {
           if (nImg && !nImg.isEmpty()) {
             const outPath = path.join(dir, `${stem}.png`);
             fs.writeFileSync(outPath, nImg.toPNG());
-            broadcast("toast:notify", { label: `Créé : ${path.basename(outPath)}`, icon: "CheckCircle2" });
+            broadcast("toast:notify", { label: msgLocale("Créé : {0}", "Created: {0}", path.basename(outPath)), icon: "CheckCircle2" });
             return { ok: true, outPath };
           }
         }
@@ -4360,7 +4542,7 @@ async function executeDropFileAction(action) {
             });
             const outPath = path.join(dir, `${stem}_50pct${ext}`);
             fs.writeFileSync(outPath, /^\.png$/i.test(ext) ? resized.toPNG() : resized.toJPEG(88));
-            broadcast("toast:notify", { label: `Créé : ${path.basename(outPath)}`, icon: "CheckCircle2" });
+            broadcast("toast:notify", { label: msgLocale("Créé : {0}", "Created: {0}", path.basename(outPath)), icon: "CheckCircle2" });
             return { ok: true, outPath };
           }
         }
@@ -4399,13 +4581,14 @@ async function executeDropFileAction(action) {
           ];
         }
         if (outPath && ffArgs.length > 0) {
-          broadcast("toast:notify", { label: `Conversion de ${baseName}…`, icon: "RefreshCw" });
+          if (await refuseLaunchWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
+          broadcast("toast:notify", { label: msgLocale("Conversion de {0}…", "Converting {0}…", baseName), icon: "RefreshCw" });
           await execFileAsync(ffmpeg, ffArgs, { windowsHide: true, timeout: 120000 });
-          broadcast("toast:notify", { label: `Prêt : ${path.basename(outPath)}`, icon: "CheckCircle2" });
+          broadcast("toast:notify", { label: msgLocale("Prêt : {0}", "Ready: {0}", path.basename(outPath)), icon: "CheckCircle2" });
           return { ok: true, outPath };
         }
       } catch (err) {
-        broadcast("toast:notify", { label: "Échec de la conversion du fichier déposé", icon: "AlertTriangle" });
+        broadcast("toast:notify", { label: msgLocale("Échec de la conversion du fichier déposé", "Dropped file conversion failed"), icon: "AlertTriangle" });
         return { ok: false, error: String(err) };
       }
       return { ok: false };
@@ -4428,7 +4611,7 @@ function ensurePomodoroTicker() {
         liveState.pomodoro.running = false;
         broadcast("pomodoro:state", { ...liveState.pomodoro });
         broadcast("toast:notify", {
-          label: `Session ${liveState.pomodoro.label} terminée !`,
+          label: msgLocale("Session {0} terminée !", "{0} session finished", liveState.pomodoro.label),
           icon: "Timer",
         });
       }
@@ -4503,7 +4686,7 @@ async function submitDiscordBugReport(payload = {}) {
   }
 
   const reqBody = {
-    app: "Kaona Wheel",
+    app: APP_NAME,
     version: APP_BOOT_VERSION,
     platform: `${process.platform}-${process.arch}`,
     locale: effLocale,
@@ -4554,13 +4737,16 @@ function isConfidentialForegroundApp(ownerExe = "") {
 }
 
 function hasConfidentialElectronFormats(formats) {
-  if (!Array.isArray(formats)) return false;
-  return formats.some((f) =>
-    /concealed|transient|password|viewer\s*ignore|excludeclipboardcontent/i.test(String(f || ""))
-  );
+  return Array.isArray(formats) && formats.some(isConfidentialFormat);
 }
 
 const isLikelySecretText = configGuard.isLikelySecretText;
+
+/** The history keeps full paths: those of the earlier data folder now name the copied images. */
+function rebaseClipboardImages(items) {
+  const dir = getClipboardImagesDir();
+  return items.map((it) => (it && it.imagePath ? { ...it, imagePath: rebaseFile(it.imagePath, dir) } : it));
+}
 
 function pruneOrphanClipboardImages() {
   // Before the history is loaded every image would look orphaned.
@@ -4686,7 +4872,7 @@ function startClipboardWatcher() {
   clipboardCaptureChain = clipboardCaptureChain
     .then(async () => {
       const { items, rewrite } = await loadClipboardHistory();
-      clipboardItems = items;
+      clipboardItems = rebaseClipboardImages(items);
       clipboardHistoryLoaded = true;
       if (rewrite) persistClipboardHistory();
       pruneOrphanClipboardImages();
@@ -4796,7 +4982,11 @@ function createStudioWindow(initialTab = "wheel") {
 
   dockVisibility.onStudioShown(null);
   studioWindow = new BrowserWindow(
-    windowOptions.studioWindowOptions({ iconPath: getWindowIconPath(), preloadPath: PRELOAD_PATH })
+    windowOptions.studioWindowOptions({
+      iconPath: getWindowIconPath(),
+      preloadPath: PRELOAD_PATH,
+      workAreas: [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea),
+    })
   );
 
   loadWindowView(studioWindow, "studio");
@@ -5123,169 +5313,169 @@ function resolveEffectiveLocale(langSetting) {
 
 const TRAY_STRINGS = {
   en: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automatic (by active window)",
     openStudio: "Open Studio",
     settings: "Settings",
-    testWheel: "Test Wheel now",
-    pauseWheel: "Pause Kaona Wheel",
+    testWheel: "Test the wheel now",
+    pauseWheel: "Pause Kaolu Ring",
     activeProfile: "Active profile",
     launchStartup: "Launch at system startup",
-    quit: "Quit Kaona Wheel",
+    quit: "Quit Kaolu Ring",
   },
   fr: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automatique (selon fenêtre active)",
     openStudio: "Ouvrir le Studio",
     settings: "Paramètres",
-    testWheel: "Tester la Roue maintenant",
-    pauseWheel: "Mettre en pause Kaona Wheel",
+    testWheel: "Tester la roue maintenant",
+    pauseWheel: "Mettre en pause Kaolu Ring",
     activeProfile: "Profil actif",
     launchStartup: "Lancer au démarrage du système",
-    quit: "Quitter Kaona Wheel",
+    quit: "Quitter Kaolu Ring",
   },
   es: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automático (según ventana activa)",
     openStudio: "Abrir Studio",
     settings: "Ajustes",
     testWheel: "Probar la Rueda ahora",
-    pauseWheel: "Pausar Kaona Wheel",
+    pauseWheel: "Pausar Kaolu Ring",
     activeProfile: "Perfil activo",
     launchStartup: "Iniciar con el sistema",
-    quit: "Salir de Kaona Wheel",
+    quit: "Salir de Kaolu Ring",
   },
   de: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automatisch (nach aktivem Fenster)",
     openStudio: "Studio öffnen",
     settings: "Einstellungen",
     testWheel: "Rad jetzt testen",
-    pauseWheel: "Kaona Wheel pausieren",
+    pauseWheel: "Kaolu Ring pausieren",
     activeProfile: "Aktives Profil",
     launchStartup: "Beim Systemstart öffnen",
-    quit: "Kaona Wheel beenden",
+    quit: "Kaolu Ring beenden",
   },
   it: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automatico (finestra attiva)",
     openStudio: "Apri Studio",
     settings: "Impostazioni",
     testWheel: "Prova la Ruota ora",
-    pauseWheel: "Metti in pausa Kaona Wheel",
+    pauseWheel: "Metti in pausa Kaolu Ring",
     activeProfile: "Profilo attivo",
     launchStartup: "Avvia con il sistema",
-    quit: "Esci da Kaona Wheel",
+    quit: "Esci da Kaolu Ring",
   },
   pt: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automático (janela ativa)",
     openStudio: "Abrir Studio",
     settings: "Definições",
     testWheel: "Testar a Roda agora",
-    pauseWheel: "Pausar Kaona Wheel",
+    pauseWheel: "Pausar Kaolu Ring",
     activeProfile: "Perfil ativo",
     launchStartup: "Iniciar com o sistema",
-    quit: "Sair do Kaona Wheel",
+    quit: "Sair do Kaolu Ring",
   },
   nl: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automatisch (actief venster)",
     openStudio: "Studio openen",
     settings: "Instellingen",
     testWheel: "Wiel nu testen",
-    pauseWheel: "Kaona Wheel pauzeren",
+    pauseWheel: "Kaolu Ring pauzeren",
     activeProfile: "Actief profiel",
     launchStartup: "Starten bij opstarten",
-    quit: "Kaona Wheel afsluiten",
+    quit: "Kaolu Ring afsluiten",
   },
   pl: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automatycznie (aktywne okno)",
     openStudio: "Otwórz Studio",
     settings: "Ustawienia",
     testWheel: "Przetestuj koło teraz",
-    pauseWheel: "Wstrzymaj Kaona Wheel",
+    pauseWheel: "Wstrzymaj Kaolu Ring",
     activeProfile: "Aktywny profil",
     launchStartup: "Uruchamiaj ze startem systemu",
-    quit: "Zamknij Kaona Wheel",
+    quit: "Zamknij Kaolu Ring",
   },
   ru: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Автоматически (по активному окну)",
     openStudio: "Открыть Studio",
     settings: "Настройки",
     testWheel: "Проверить колесо",
-    pauseWheel: "Приостановить Kaona Wheel",
+    pauseWheel: "Приостановить Kaolu Ring",
     activeProfile: "Активный профиль",
     launchStartup: "Запускать вместе с системой",
-    quit: "Выйти из Kaona Wheel",
+    quit: "Выйти из Kaolu Ring",
   },
   ja: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "自動 (アクティブウィンドウ)",
     openStudio: "Studio を開く",
     settings: "設定",
     testWheel: "ホイールをテスト",
-    pauseWheel: "Kaona Wheel を一時停止",
+    pauseWheel: "Kaolu Ring を一時停止",
     activeProfile: "アクティブプロファイル",
     launchStartup: "システム起動時に開始",
-    quit: "Kaona Wheel を終了",
+    quit: "Kaolu Ring を終了",
   },
   zh: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "自动 (按当前窗口)",
     openStudio: "打开 Studio",
     settings: "设置",
     testWheel: "立即测试轮盘",
-    pauseWheel: "暂停 Kaona Wheel",
+    pauseWheel: "暂停 Kaolu Ring",
     activeProfile: "当前配置",
     launchStartup: "开机自动启动",
-    quit: "退出 Kaona Wheel",
+    quit: "退出 Kaolu Ring",
   },
   ko: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "자동 (활성 창 기준)",
     openStudio: "Studio 열기",
     settings: "설정",
     testWheel: "지금 휠 테스트",
-    pauseWheel: "Kaona Wheel 일시 중지",
+    pauseWheel: "Kaolu Ring 일시 중지",
     activeProfile: "활성 프로필",
     launchStartup: "시스템 시작 시 실행",
-    quit: "Kaona Wheel 종료",
+    quit: "Kaolu Ring 종료",
   },
   tr: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Otomatik (etkin pencereye göre)",
     openStudio: "Studio'yu Aç",
     settings: "Ayarlar",
     testWheel: "Çarkı Şimdi Test Et",
-    pauseWheel: "Kaona Wheel'i Duraklat",
+    pauseWheel: "Kaolu Ring'i Duraklat",
     activeProfile: "Etkin profil",
     launchStartup: "Sistem başlangıcında çalıştır",
-    quit: "Kaona Wheel'den Çık",
+    quit: "Kaolu Ring'den Çık",
   },
   ar: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "تلقائي (حسب النافذة النشطة)",
     openStudio: "فتح Studio",
     settings: "الإعدادات",
     testWheel: "تجربة العجلة الآن",
-    pauseWheel: "إيقاف Kaona Wheel مؤقتًا",
+    pauseWheel: "إيقاف Kaolu Ring مؤقتًا",
     activeProfile: "الملف النشط",
     launchStartup: "التشغيل عند بدء النظام",
-    quit: "إنهاء Kaona Wheel",
+    quit: "إنهاء Kaolu Ring",
   },
   sv: {
-    ready: "Kaona Wheel",
+    ready: APP_NAME,
     autoProfile: "Automatisk (aktivt fönster)",
     openStudio: "Öppna Studio",
     settings: "Inställningar",
     testWheel: "Testa hjulet nu",
-    pauseWheel: "Pausa Kaona Wheel",
+    pauseWheel: "Pausa Kaolu Ring",
     activeProfile: "Aktiv profil",
     launchStartup: "Starta med systemet",
-    quit: "Avsluta Kaona Wheel",
+    quit: "Avsluta Kaolu Ring",
   },
 };
 
@@ -5398,7 +5588,7 @@ function rebuildTrayMenu() {
     },
   ]);
 
-  tray.setToolTip("Kaona Wheel");
+  tray.setToolTip(APP_NAME);
   tray.setContextMenu(menu);
 }
 
@@ -5444,45 +5634,63 @@ function createSystemTray() {
     tray.on("double-click", () => openOrFocusStudio());
     rebuildTrayMenu();
   } catch (err) {
-    console.warn("[Kaona Wheel] System tray unavailable:", err);
+    console.warn("[Kaolu Ring] System tray unavailable:", err);
   }
 }
 
-function setLaunchAtStartup(enabled) {
-  currentConfig.settings.launchAtStartup = !!enabled;
-  persistConfig();
+/** Writes or removes the "open at sign-in" entry of this system. */
+function writeLoginItem(enabled, options = {}) {
   if (process.platform === "linux") {
     try {
       const autostartDir = path.join(os.homedir(), ".config", "autostart");
-      const desktopFile = path.join(autostartDir, "kaona-wheel.desktop");
+      const desktopFile = path.join(autostartDir, `${APP_SLUG}.desktop`);
+      for (const name of EARLIER_APP_NAMES) {
+        fs.rmSync(path.join(autostartDir, `${name.toLowerCase().replace(" ", "-")}.desktop`), { force: true });
+      }
       if (enabled) {
         fs.mkdirSync(autostartDir, { recursive: true });
-        const execBin = fs.existsSync("/usr/bin/kaona-wheel") ? "/usr/bin/kaona-wheel" : `"${process.execPath}"`;
+        const execBin = fs.existsSync(`/usr/bin/${APP_SLUG}`) ? `/usr/bin/${APP_SLUG}` : `"${process.execPath}"`;
         const desktopContent = [
           "[Desktop Entry]",
           "Type=Application",
-          "Name=Kaona Wheel",
-          "Comment=Kaona Wheel radial launcher",
+          `Name=${APP_NAME}`,
+          `Comment=${APP_NAME} radial launcher`,
           `Exec=${execBin} --minimized`,
-          "Icon=kaona-wheel",
+          `Icon=${APP_SLUG}`,
           "Terminal=false",
           "X-GNOME-Autostart-enabled=true",
           "",
         ].join("\n");
         fs.writeFileSync(desktopFile, desktopContent, "utf8");
-      } else if (fs.existsSync(desktopFile)) {
-        fs.unlinkSync(desktopFile);
+      } else {
+        fs.rmSync(desktopFile, { force: true });
       }
     } catch {}
-  } else {
-    try {
-      app.setLoginItemSettings({
-        openAtLogin: !!enabled,
-        path: process.execPath,
-        args: ["--minimized"],
-      });
-    } catch {}
+    return;
   }
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: !!enabled,
+      path: process.execPath,
+      args: ["--minimized"],
+      ...options,
+    });
+  } catch {}
+}
+
+/** The program has another name since the settings were copied: a sign-in entry the user asked for is written again. */
+function renewLoginItem() {
+  if (!app.isPackaged || !currentConfig.settings.launchAtStartup) return;
+  // Turned off in the Windows startup settings: it stays off.
+  const items = (process.platform === "win32" && app.getLoginItemSettings().launchItems) || [];
+  const off = items.some((i) => i.name === "fr.lucasmoreau.kaona.wheel" && i.enabled === false);
+  writeLoginItem(true, off ? { enabled: false } : {});
+}
+
+function setLaunchAtStartup(enabled) {
+  currentConfig.settings.launchAtStartup = !!enabled;
+  persistConfig();
+  writeLoginItem(enabled);
   broadcast("config:updated", currentConfig);
   rebuildTrayMenu();
 }
@@ -5555,14 +5763,11 @@ function registerIpcHandlers() {
     setConfig: (next) => {
       currentConfig = next;
     },
-    applyConfig: () => {
-      persistConfig();
-      syncDaemonConfig();
-      rebuildTrayMenu();
-      const studioWin = studioWindow && !studioWindow.isDestroyed() ? studioWindow : null;
-      dockVisibility.onSettingChanged({ studioWin, studioVisible: Boolean(studioWin && studioWin.isVisible()) });
-      broadcast("config:updated", currentConfig);
+    applyConfig: (opts) => {
+      persistConfig(opts);
+      publishConfig();
     },
+    isConfigWaiting,
     buildBootstrap: () => ({
       config: currentConfig,
       clipboard: clipboardItems,
@@ -5731,9 +5936,7 @@ function registerIpcHandlers() {
       }
       return runMacroNative(macro);
     },
-    abortJsMacro: () => {
-      jsMacroAbort = true;
-    },
+    abortJsMacro: () => abortJsMacros(),
     maxRecordMs: MACRO_RECORD_MAX_MS,
   });
 
@@ -5855,34 +6058,11 @@ function registerIpcHandlers() {
 
   // On-Demand Active Selection Capture (Magic Selection Ring via Tab or Sparkles pill)
   ipcMain.handle("selection:captureActive", async () => {
-    suppressClipboardWatchUntil = Date.now() + 1400;
-    const snap = await snapshotClipboardForRestore();
-    const prevText = snap.confidential ? "" : snap.text;
-
     try {
-      await clip.writeText("");
-      await requestFromDaemon(
-        {
-          cmd: "copy_from_target",
-          hwnd: liveState.lastForeground.hwnd || 0,
-        },
-        450
-      );
-      let captured = "";
-      for (let i = 0; i < 8; i++) {
-        await new Promise((r) => setTimeout(r, 22));
-        const cur = ((await clip.readText()) || "").trim();
-        if (cur) {
-          captured = cur;
-          break;
-        }
-      }
-      // Restore user's previous clipboard (cleared if it was confidential)
-      await restoreClipboardSnapshot(snap);
-
-      const effective = captured || prevText.trim();
-      if (!effective) return null;
-      const hint = detectSelectionContextHint(effective, {
+      // The wheel is open and waits for this answer: a slow application counts as no selection.
+      const { text } = await selectionProbe.readSelectedText({ waitMs: 250 });
+      if (!text) return null;
+      const hint = detectSelectionContextHint(text, {
         ...buildIntegrationsRuntimeOpts(),
         isActiveSelection: true,
       });
@@ -5891,10 +6071,7 @@ function registerIpcHandlers() {
       }
       return hint;
     } catch {
-      await restoreClipboardSnapshot(snap);
       return null;
-    } finally {
-      suppressClipboardWatchUntil = Date.now() + 350;
     }
   });
 
@@ -5918,7 +6095,7 @@ function registerIpcHandlers() {
     getLaunchAtStartup: () => currentConfig.settings.launchAtStartup,
     performCleanRelaunch: () => performCleanRelaunch(),
     isAdmin: () => !!liveState.isAdmin,
-    // Never ask Windows to elevate a Kaona Wheel.exe the standard account can modify.
+    // Never ask Windows to elevate a Kaolu Ring.exe the standard account can modify.
     elevatedRelaunchRefusal: async () => {
       if (await probeInstallProtected()) return null;
       return userWritableInstallMessage((fr, en) => msgLocale(fr, en)).detail;
@@ -5940,15 +6117,11 @@ function registerIpcHandlers() {
       if (clipboardTimer) clearInterval(clipboardTimer);
       if (mediaPollTimer) clearInterval(mediaPollTimer);
       if (daemonWatchdogTimer) clearInterval(daemonWatchdogTimer);
-      if (hookProc && !hookProc.killed) {
-        try {
-          hookProc.kill();
-        } catch {}
-      }
+      const daemonStopped = stopNativeDaemon();
       try {
         app.releaseSingleInstanceLock();
       } catch {}
-      setTimeout(() => app.exit(0), 80);
+      Promise.all([daemonStopped, sleepMs(80)]).then(() => app.exit(0));
     },
     getAppDir: () => (app.isPackaged ? path.dirname(process.execPath) : ROOT_DIR),
     getDataDir,
@@ -5958,7 +6131,7 @@ function registerIpcHandlers() {
     killProcess: (pid) => killProcessByPid(pid),
     flushDns: async () => {
       if (process.platform === "win32") {
-        await execFileAsync("ipconfig.exe", ["/flushdns"], { windowsHide: true });
+        await execFileAsync(path.join(windowsSystem32(), "ipconfig.exe"), ["/flushdns"], { windowsHide: true });
       } else if (process.platform === "darwin") {
         await execFileAsync("dscacheutil", ["-flushcache"]);
       } else {
@@ -6127,6 +6300,8 @@ function registerIpcHandlers() {
     isTrustedUpdateApiHost,
     isTrustedUpdateHost,
     execFileAsync,
+    probeElevation: probeProcessElevation,
+    prepareAdminSetup,
     resolveUpdateAssetUrl,
     formatReleaseChangelog,
     readLatestAvailableVersion,
@@ -6254,6 +6429,8 @@ function registerIpcHandlers() {
     return {
       platform: "win32",
       daemonReady: Boolean(daemonReady && hookProc),
+      // First run: the shortcut already opens the wheel, the daemon starts at the first press.
+      daemonDeferred: Boolean(hookDeferral && hookDeferral.isDeferred()),
       isAdmin: !!liveState.isAdmin,
       accessibilityGranted: Boolean(daemonReady && (!resp || resp.mouseHook !== false)),
       screenCaptureGranted: true,
@@ -6349,12 +6526,12 @@ async function listLocalPortsAndNetwork() {
   if (process.platform === "win32") {
     try {
       const [{ stdout: taskOut }, { stdout: netOut }] = await Promise.all([
-        execFileAsync("tasklist.exe", ["/FO", "CSV", "/NH"], {
+        execFileAsync(path.join(windowsSystem32(), "tasklist.exe"), ["/FO", "CSV", "/NH"], {
           encoding: "utf8",
           windowsHide: true,
           timeout: 3000,
         }),
-        execFileAsync("netstat.exe", ["-ano", "-p", "TCP"], {
+        execFileAsync(path.join(windowsSystem32(), "netstat.exe"), ["-ano", "-p", "TCP"], {
           encoding: "utf8",
           windowsHide: true,
           timeout: 3000,
@@ -6380,7 +6557,7 @@ async function listLocalPortsAndNetwork() {
         const addr = localAddr.slice(0, colonIdx);
         if (!port || port < 80 || seenPorts.has(port)) continue;
         const procName = pidMap.get(pid) || `PID ${pid}`;
-        const isDevProc = /node|python|bun|deno|vite|next|ruby|php|go|rust|cargo|java|docker|caddy|nginx|kaona|electron/i.test(
+        const isDevProc = /node|python|bun|deno|vite|next|ruby|php|go|rust|cargo|java|docker|caddy|nginx|kaona|kaolu|kao[ -]|electron/i.test(
           procName
         );
         if (port >= 49152 && !isDevProc) continue;
@@ -6486,8 +6663,10 @@ async function getRoadmapSummary(target) {
     : [board.defaultFolder || "General"];
 
   try {
+    // Asked each time the tool opens: the refusal is written there, without a toast.
+    if (await isProcessElevated()) throw new Error(launchRefusedMessage(msgLocale));
     const { stdout: raw } = await execFileAsync(
-      "ssh",
+      programOnPath("ssh") || "ssh",
       ["-o", "ConnectTimeout=4", String(rn.sshHost), String(board.readCmd)],
       {
         encoding: "utf8",
@@ -6579,6 +6758,9 @@ async function addRoadmapNote({ target, folder, text, priority }) {
       ),
     };
   }
+  if (await refuseLaunchWhenElevated()) {
+    return { ok: false, blocked: true, reason: "elevated", error: launchRefusedMessage(msgLocale) };
+  }
   // The folder ends up inside a command run over SSH: letters (any script),
   // digits, spaces, hyphens and underscores only.
   const cleanFolder = String(folder || board.defaultFolder || "General")
@@ -6594,7 +6776,7 @@ async function addRoadmapNote({ target, folder, text, priority }) {
     }
 
     await spawnAsyncWithInput(
-      "ssh",
+      programOnPath("ssh") || "ssh",
       ["-o", "ConnectTimeout=4", String(rn.sshHost), remoteCmd],
       cleanText,
       7500
@@ -6725,9 +6907,16 @@ function getLocalSendState() {
   };
 }
 
-async function captureSelectedExplorerFilePath() {
-  // On macOS, query Finder's current selection directly before touching the clipboard
-  if (process.platform === "darwin") {
+/**
+ * The file selected in the window under the wheel: { filePath, status }.
+ * forSending: the file will leave this device, so only the selection counts. Otherwise a file
+ * copied earlier, then the last capture, stand in for it.
+ */
+async function captureSelectedExplorerFilePath({ forSending = false } = {}) {
+  // On macOS, query Finder's current selection directly before touching the clipboard.
+  // It keeps one while another application is in use: that one is not sent.
+  const finderInFront = String(liveState.lastForeground.exeName || "").toLowerCase() === "finder";
+  if (process.platform === "darwin" && (finderInFront || !forSending)) {
     try {
       const { stdout: finderOut } = await execFileAsync(
         "/usr/bin/osascript",
@@ -6738,27 +6927,16 @@ async function captureSelectedExplorerFilePath() {
         { encoding: "utf8", timeout: 1600 }
       );
       const fp = String(finderOut || "").trim();
-      if (fp && fs.existsSync(fp)) return fp;
+      if (fp && fs.existsSync(fp)) return { filePath: fp, status: "copied" };
     } catch {}
   }
 
-  return withPreservedClipboard(async (fallbackText) => {
-    sendToDaemon({
-      cmd: "copy_from_target",
-      hwnd: (liveState.lastForeground && liveState.lastForeground.hwnd) || 0,
-    });
-    await sleepMs(175);
-
+  const readCopiedFile = async () => {
     if (process.platform === "win32") {
       try {
-        const { stdout: psOut } = await execFileAsync(
-          "powershell.exe",
-          [
-            "-NoProfile",
-            "-Command",
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | Select-Object -ExpandProperty FullName",
-          ],
-          { encoding: "utf8", windowsHide: true, timeout: 2500 }
+        const { stdout: psOut } = await runPowerShell(
+          "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | Select-Object -ExpandProperty FullName",
+          { timeout: 2500 }
         );
         const lines = psOut
           .split(/\r?\n/)
@@ -6797,7 +6975,7 @@ async function captureSelectedExplorerFilePath() {
       }
     }
 
-    const rawClip = ((await clip.readText()) || fallbackText || "").trim();
+    const rawClip = ((await clip.readText()) || "").trim();
     for (const line of rawClip.split(/\r?\n/)) {
       let candidate = line.trim().replace(/^"|"$/g, "");
       if (candidate.startsWith("file://")) {
@@ -6808,25 +6986,41 @@ async function captureSelectedExplorerFilePath() {
           }
         } catch {}
       }
-      if (candidate && fs.existsSync(candidate)) {
+      // A copied text may name a network path: only looking at it signs in to its server.
+      if (fileOpenGuard.isLocalAbsolutePath(candidate) && fs.existsSync(candidate)) {
         return candidate;
       }
     }
-
-    if (Array.isArray(liveState.recentCaptures) && liveState.recentCaptures.length > 0) {
-      const latest = liveState.recentCaptures[0].path;
-      if (latest && fs.existsSync(latest)) return latest;
-    }
     return "";
-  });
+  };
+
+  const copied = await selectionProbe.copySelection(readCopiedFile);
+  const { status } = copied;
+  if (status === "copied" && copied.value) return { filePath: copied.value, status };
+  if (forSending) return { filePath: "", status };
+
+  // Nothing selected: the clipboard is as the user left it and may hold a file.
+  const found = await readCopiedFile();
+  if (found) return { filePath: found, status };
+  if (Array.isArray(liveState.recentCaptures) && liveState.recentCaptures.length > 0) {
+    const latest = liveState.recentCaptures[0].path;
+    if (latest && fs.existsSync(latest)) return { filePath: latest, status };
+  }
+  return { filePath: "", status };
 }
 
 async function handleQuickSendSelectedFile(mode) {
-  const filePath = await captureSelectedExplorerFilePath();
-  return sendFileViaLocalSendOrMac({ filePath, mode });
+  const res = await sendFileViaLocalSendOrMac({ mode });
+  if (res.blocked) return res; // already told by the guard
+  broadcast("toast:notify", { label: res.message || res.error, icon: res.ok ? "Send" : "AlertTriangle" });
+  return res;
 }
 
 async function sendFileViaLocalSendOrMac({ filePath, mode }) {
+  // Starts LocalSend or scp, whose place and settings belong to the standard account.
+  if (await refuseLaunchWhenElevated()) {
+    return { ok: false, blocked: true, reason: "elevated", error: launchRefusedMessage(msgLocale), state: getLocalSendState() };
+  }
   let targetFile = String(filePath || "").trim();
 
   if (mode === "pick_file") {
@@ -6839,25 +7033,37 @@ async function sendFileViaLocalSendOrMac({ filePath, mode }) {
     }
     targetFile = res.filePaths[0];
   } else if (mode === "capture_explorer" || !targetFile) {
-    targetFile = await captureSelectedExplorerFilePath();
+    const selected = await captureSelectedExplorerFilePath({ forSending: true });
+    targetFile = selected.filePath;
+    if (!targetFile) {
+      const noFile = selected.status === "empty" || selected.status === "copied";
+      return {
+        ok: false,
+        reason: "no_selection",
+        error: noFile ? msgLocale("Aucun fichier sélectionné", "No file selected") : describeNoSelection(selected.status, msgLocale),
+        state: getLocalSendState(),
+      };
+    }
+  }
+  if (!fs.existsSync(targetFile)) {
+    const name = path.basename(targetFile);
+    return { ok: false, reason: "no_file", error: msgLocale("Fichier introuvable : {0}", "File not found: {0}", name), state: getLocalSendState() };
   }
 
-  if (targetFile && fs.existsSync(targetFile)) {
-    if (!Array.isArray(liveState.shelfFiles)) liveState.shelfFiles = [];
-    if (!liveState.shelfFiles.includes(targetFile)) {
-      liveState.shelfFiles.unshift(targetFile);
-      liveState.shelfFiles = liveState.shelfFiles.slice(0, 12);
-    }
+  if (!Array.isArray(liveState.shelfFiles)) liveState.shelfFiles = [];
+  if (!liveState.shelfFiles.includes(targetFile)) {
+    liveState.shelfFiles.unshift(targetFile);
+    liveState.shelfFiles = liveState.shelfFiles.slice(0, 12);
   }
 
   const isScpMode = mode === "scp_peer" || (typeof mode === "string" && mode.startsWith("scp_"));
-  if (isScpMode && targetFile && fs.existsSync(targetFile)) {
+  if (isScpMode) {
     const priv = loadPrivateIntegrations();
     const scpPeer = priv && priv.scpPeer && priv.scpPeer.scpTarget ? priv.scpPeer : null;
     if (scpPeer) {
       try {
         await execFileAsync(
-          "scp",
+          programOnPath("scp") || "scp",
           ["-o", "ConnectTimeout=4", targetFile, String(scpPeer.scpTarget)],
           {
             windowsHide: true,
@@ -6868,10 +7074,7 @@ async function sendFileViaLocalSendOrMac({ filePath, mode }) {
         return {
           ok: true,
           filePath: targetFile,
-          message: msgLocale(
-            `Envoyé sur ${peerName} (${path.basename(targetFile)})`,
-            `Sent to ${peerName} (${path.basename(targetFile)})`
-          ),
+          message: msgLocale("Envoyé sur {0} ({1})", "Sent to {0} ({1})", peerName, path.basename(targetFile)),
           state: getLocalSendState(),
         };
       } catch {}
@@ -6881,17 +7084,11 @@ async function sendFileViaLocalSendOrMac({ filePath, mode }) {
   const exePath = findLocalSendExe();
   if (exePath) {
     try {
-      const args = targetFile && fs.existsSync(targetFile) ? [targetFile] : [];
-      spawnCrossPlatformApp(exePath, args);
+      spawnCrossPlatformApp(exePath, [targetFile]);
       return {
         ok: true,
         filePath: targetFile,
-        message: targetFile
-          ? msgLocale(
-              `Ouvert dans LocalSend avec ${path.basename(targetFile)}`,
-              `Opened in LocalSend with ${path.basename(targetFile)}`
-            )
-          : msgLocale("LocalSend ouvert", "LocalSend opened"),
+        message: msgLocale("Ouvert dans LocalSend avec {0}", "Opened in LocalSend with {0}", path.basename(targetFile)),
         state: getLocalSendState(),
       };
     } catch (err) {
@@ -6908,7 +7105,7 @@ async function sendFileViaLocalSendOrMac({ filePath, mode }) {
 async function handleShelfAction({ op, filePath }) {
   if (!Array.isArray(liveState.shelfFiles)) liveState.shelfFiles = [];
   if (op === "add_selected") {
-    const captured = await captureSelectedExplorerFilePath();
+    const { filePath: captured } = await captureSelectedExplorerFilePath();
     if (captured && fs.existsSync(captured)) {
       addPathsToDropShelf([captured], { autoOpenWindow: true });
     }
@@ -6973,6 +7170,21 @@ function startHotReloadWatcher() {
 
 // ─── App Lifecycle ───────────────────────────────────────────────────────────
 app.whenReady().then(async () => {
+  if (userDataStatus === "blocked") {
+    dialog.showMessageBoxSync({
+      type: "info",
+      title: APP_NAME,
+      message: msgLocale("{0} est encore ouvert.", "{0} is still open.", openEarlierApp),
+      detail: msgLocale(
+        "{0} s'appelle désormais Kaolu Ring. Quittez {0}, puis ouvrez de nouveau Kaolu Ring : vos réglages seront repris.",
+        "{0} is now called Kaolu Ring. Quit {0}, then open Kaolu Ring again: your settings will be carried over.",
+        openEarlierApp
+      ),
+      buttons: ["OK"],
+    });
+    app.exit(0);
+    return;
+  }
   // Elevated from a per-user install folder: refused before anything starts.
   let refusedStart = false;
   try {
@@ -6986,12 +7198,14 @@ app.whenReady().then(async () => {
   if (app.isPackaged) watchInstallerQuitRequest({ dataDir: getDataDir(), onQuit: () => app.quit() });
   loadPrivateIntegrations();
   currentConfig = loadConfig();
+  if (userDataStatus === "migrated" || userDataStatus === "earlier") renewLoginItem();
   hookDeferral = createHookDeferral({ settings: currentConfig.settings, platform: process.platform });
 
   kaonaCloudSync = createKaonaCloudSync({
     app,
     getConfig: () => currentConfig,
-    applyMergedConfig: (mergedFromCloud) => {
+    isConfigReady: () => !isConfigWaiting(),
+    applyMergedConfig: (mergedFromCloud, { firstSync = false } = {}) => {
       suppressCloudMark = true;
       try {
         // Anything able to run a program that this device has never run is
@@ -6999,7 +7213,8 @@ app.whenReady().then(async () => {
         // locally: nothing the cloud sends can mark an action as approved.
         quarantineSensitive(listUntrustedSensitive(mergedFromCloud, getLocallyTrustedFingerprints()));
         currentConfig = deepMergeConfig(mergedFromCloud, { isRuntimeSave: true });
-        persistConfig();
+        // The settings this device had before it met the account stay in a backup copy.
+        persistConfig({ keepPrevious: firstSync });
         syncDaemonConfig();
         rebuildTrayMenu();
         broadcast("config:updated", currentConfig);
@@ -7026,11 +7241,13 @@ app.whenReady().then(async () => {
     dockVisibility.onStudioGone();
   }
   createSystemTray();
+  notifyRestoredFiles();
+  followBusyFiles();
   startNativeDaemon();
   startClipboardWatcher();
   startHotReloadWatcher();
 
-  // Initialize Kaona ID SSO & Cloud Sync once native daemon is spinning up
+  // Initialize Kaolu Account SSO & Cloud Sync once native daemon is spinning up
   setTimeout(() => {
     if (!isQuitting && kaonaCloudSync) {
       kaonaCloudSync.init().catch(() => {});
@@ -7063,10 +7280,8 @@ app.whenReady().then(async () => {
       syncDaemonConfig();
       const pong = await requestFromDaemon({ cmd: "ping" }, 1600);
       if (!pong && !isQuitting && hookProc && !hookProc.killed) {
-        console.warn("[Kaona Wheel] Daemon unresponsive after OS wake, restarting...");
-        try {
-          hookProc.kill();
-        } catch {}
+        console.warn("[Kaolu Ring] Daemon unresponsive after OS wake, restarting...");
+        stopNativeDaemon();
       } else {
         consecutivePingFailures = 0;
         lastDaemonPingAt = Date.now();
@@ -7119,10 +7334,8 @@ app.whenReady().then(async () => {
             consecutivePingFailures += 1;
             if (consecutivePingFailures >= 2 && hookProc && !hookProc.killed) {
               consecutivePingFailures = 0;
-              console.warn("[Kaona Wheel] Daemon missed 2 heartbeats, restarting...");
-              try {
-                hookProc.kill();
-              } catch {}
+              console.warn("[Kaolu Ring] Daemon missed 2 heartbeats, restarting...");
+              stopNativeDaemon();
             } else {
               sendToDaemon({ cmd: "rehook" });
             }
@@ -7156,6 +7369,7 @@ app.on("before-quit", (event) => {
   }
   pendingWritesFlushed = true;
   isQuitting = true;
+  configSaver.flush();
   // The overlay is created with closable:false, which keeps app.quit() from ever finishing
   // (the process lingers, the installer's quit request never completes): destroy it.
   destroyUnclosableWindows();
@@ -7168,11 +7382,8 @@ app.on("before-quit", (event) => {
   try {
     globalShortcut.unregisterAll();
   } catch {}
-  if (hookProc && !hookProc.killed) {
-    try {
-      hookProc.kill();
-    } catch {}
-  }
+  // Not waited for: the module also leaves by itself, cleanly, when the app is gone.
+  stopNativeDaemon();
 });
 
 app.on("window-all-closed", () => {
@@ -7180,6 +7391,12 @@ app.on("window-all-closed", () => {
   if (isQuitting && process.platform !== "darwin") {
     app.quit();
   }
+});
+
+// kaoluring:// only brings the app to the front: nothing is read from the address.
+app.on("open-url", (event) => {
+  event.preventDefault();
+  if (appStartupReady) openOrFocusStudio();
 });
 
 app.on("activate", () => {

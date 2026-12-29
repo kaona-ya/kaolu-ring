@@ -32,7 +32,7 @@ import type {
   WheelProfile,
   WheelSlice,
 } from "../types/wheel";
-// Démo web (Kaona Studio) : enveloppe window.kaonaWheel avant sa lecture ci-dessous
+// Démo web (Kaolu Suite) : enveloppe window.kaonaWheel avant sa lecture ci-dessous
 import "../web/webDemo";
 
 export interface BootstrapPayload {
@@ -70,8 +70,10 @@ interface KaonaWheelAPI {
   getBootstrap: () => Promise<BootstrapPayload>;
   saveConfig: (cfg: KaonaWheelConfig) => Promise<KaonaWheelConfig>;
   exportConfigFile: () => Promise<{ ok: boolean; filePath?: string }>;
-  importConfigFile: () => Promise<{ ok: boolean; config?: KaonaWheelConfig; error?: string }>;
-  resetDefaultConfig: () => Promise<KaonaWheelConfig>;
+  /** previousConfig: the configuration just before the import, for Undo. */
+  importConfigFile: () => Promise<{ ok: boolean; config?: KaonaWheelConfig; previousConfig?: KaonaWheelConfig; error?: string }>;
+  /** Asks for a confirmation first. previousConfig: the configuration just before, for Undo. */
+  resetDefaultConfig: () => Promise<{ ok: boolean; config?: KaonaWheelConfig; previousConfig?: KaonaWheelConfig; error?: string }>;
   setOverlayState: (payload: { open: boolean; locked?: boolean; typingInTool?: boolean }) => void;
   setOverlayInteractive: (interactive: boolean, focusableInput?: boolean) => void;
   triggerTestOverlay: () => Promise<{ ok: boolean }>;
@@ -186,6 +188,7 @@ interface KaonaWheelAPI {
   importSingleProfile: () => Promise<{
     ok: boolean;
     config?: KaonaWheelConfig;
+    previousConfig?: KaonaWheelConfig;
     profile?: WheelProfile;
     error?: string;
   }>;
@@ -202,7 +205,10 @@ interface KaonaWheelAPI {
   signOutKaonaAccount: () => Promise<{ ok: boolean; revoked?: boolean; state?: KaonaAccountState }>;
   syncKaonaCloudNow: () => Promise<{ ok: boolean; error?: string; state?: KaonaAccountState }>;
   grantKaonaSyncConsent: () => Promise<{ ok: boolean; error?: string; state?: KaonaAccountState }>;
-  /** Settings opened: asks GET /v1/auth/me for the Kaona ID role if not known yet. */
+  declineKaonaSyncConsent: () => Promise<{ ok: boolean; error?: string; state?: KaonaAccountState }>;
+  /** First sync with an account that already holds settings: the ones to keep. */
+  answerKaonaFirstSync: (keep: "account" | "device") => Promise<{ ok: boolean; error?: string; state?: KaonaAccountState }>;
+  /** Settings opened: asks GET /v1/auth/me for the Kaolu Account role if not known yet. */
   refreshKaonaAccountRole?: () => Promise<KaonaAccountState | { ok: false; error?: string }>;
   listBluetoothDevices: () => Promise<BluetoothDeviceInfo[]>;
   connectBluetoothDevice: (payload: { deviceId?: string; deviceName?: string; setAsOutput?: boolean }) => Promise<{
@@ -345,7 +351,7 @@ export const wheelBridge: KaonaWheelAPI =
         saveConfig: async (cfg) => cfg,
         exportConfigFile: async () => ({ ok: false }),
         importConfigFile: async () => ({ ok: false }),
-        resetDefaultConfig: async () => FALLBACK_CONFIG,
+        resetDefaultConfig: async () => ({ ok: true, config: FALLBACK_CONFIG }),
         setOverlayState: () => {},
         setOverlayInteractive: () => {},
         triggerTestOverlay: async () => ({ ok: true }),
@@ -433,12 +439,11 @@ export const wheelBridge: KaonaWheelAPI =
           version: "2.5.1",
           latestVersion: "2.5.1",
           upToDate: true,
-          buildDate: "2026-11-13",
           platform: "win32",
           arch: "x64",
-          exePath: "Kaona Wheel.exe",
-          appPath: "C:\\Program Files\\Kaona Wheel",
-          userDataPath: "%APPDATA%\\Kaona Wheel",
+          exePath: "Kaolu Ring.exe",
+          appPath: "C:\\Program Files\\Kaolu Ring",
+          userDataPath: "%APPDATA%\\Kaolu Ring",
           startedAt: new Date().toISOString(),
           daemonPid: null,
           daemonReady: true,
@@ -448,12 +453,11 @@ export const wheelBridge: KaonaWheelAPI =
           version: "2.5.1",
           latestVersion: "2.5.1",
           upToDate: true,
-          buildDate: "2026-11-13",
           platform: "win32",
           arch: "x64",
-          exePath: "Kaona Wheel.exe",
-          appPath: "C:\\Program Files\\Kaona Wheel",
-          userDataPath: "%APPDATA%\\Kaona Wheel",
+          exePath: "Kaolu Ring.exe",
+          appPath: "C:\\Program Files\\Kaolu Ring",
+          userDataPath: "%APPDATA%\\Kaolu Ring",
           startedAt: new Date().toISOString(),
           daemonPid: null,
           daemonReady: true,
@@ -471,7 +475,7 @@ export const wheelBridge: KaonaWheelAPI =
           keepAwake: false,
           ports: [
             { port: 5189, pid: 1234, processName: "node.exe", address: "127.0.0.1" },
-            { port: 18769, pid: 5678, processName: "Kaona Capture.exe", address: "127.0.0.1" },
+            { port: 18769, pid: 5678, processName: "Kaolu Capture.exe", address: "127.0.0.1" },
           ],
         }),
         killPortProcess: async () => ({ ok: true }),
@@ -561,6 +565,7 @@ export const wheelBridge: KaonaWheelAPI =
           autoSync: true,
           syncing: false,
           lastSyncAt: null,
+          cloudDisabled: true,
         }),
         requestKaonaMagicLink: async () => ({ ok: true }),
         verifyKaonaMagicCode: async () => ({ ok: false, error: "Mode aperçu" }),
@@ -570,6 +575,8 @@ export const wheelBridge: KaonaWheelAPI =
         signOutKaonaAccount: async () => ({ ok: true }),
         syncKaonaCloudNow: async () => ({ ok: false }),
         grantKaonaSyncConsent: async () => ({ ok: false }),
+        declineKaonaSyncConsent: async () => ({ ok: false }),
+        answerKaonaFirstSync: async () => ({ ok: false }),
         listBluetoothDevices: async () => [],
         connectBluetoothDevice: async () => ({ ok: false }),
         onEvent: () => () => {},

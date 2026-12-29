@@ -11,8 +11,18 @@
 // `electron application/osclipboard;format="…"`, so format-name checks keep
 // working on the strings returned by formats().
 
+/** Format set by password managers so that no history records the content. */
+function isConfidentialFormat(format) {
+  return /concealed|transient|password|viewer\s*ignore|excludeclipboardcontent/i.test(String(format || ""));
+}
+
+// Writes made by this process, by clipboard, whichever helper made them.
+const writeCounts = new WeakMap();
+
 function createClipboardApi({ clipboard, nativeImage, ClipboardItem }) {
   const modern = typeof clipboard.read === "function" && typeof clipboard.availableFormats !== "function";
+  const writes = () => writeCounts.get(clipboard) || 0;
+  const countWrite = () => writeCounts.set(clipboard, writes() + 1);
 
   async function readItems() {
     try {
@@ -28,6 +38,9 @@ function createClipboardApi({ clipboard, nativeImage, ClipboardItem }) {
 
   return {
     modern,
+
+    /** Changes with every write made by this process. */
+    writes,
 
     /** All MIME types / raw formats currently on the clipboard. */
     async formats() {
@@ -53,6 +66,7 @@ function createClipboardApi({ clipboard, nativeImage, ClipboardItem }) {
 
     async writeText(text) {
       const value = String(text ?? "");
+      countWrite();
       if (modern) await clipboard.writeText(value);
       else clipboard.writeText(value);
     },
@@ -80,6 +94,7 @@ function createClipboardApi({ clipboard, nativeImage, ClipboardItem }) {
 
     async writeImage(img) {
       if (!img || img.isEmpty()) return;
+      countWrite();
       if (!modern) {
         clipboard.writeImage(img);
         return;
@@ -108,11 +123,73 @@ function createClipboardApi({ clipboard, nativeImage, ClipboardItem }) {
     },
 
     clear() {
+      countWrite();
       try {
         clipboard.clear();
       } catch {}
     },
+
+    /**
+     * Everything on the clipboard, to be put back later with restore().
+     * readable: false when another program holds the clipboard.
+     * confidential: true when a password manager marked the content.
+     * complete: false when a format could not be read (always so with the old
+     * API, which only gives text or an image back).
+     */
+    async snapshot() {
+      if (!modern) {
+        const confidential = (await this.formats()).some(isConfidentialFormat);
+        return { readable: true, complete: false, confidential, items: null, text: await this.readText(), image: await this.readImage() };
+      }
+      let read = null;
+      for (let attempt = 0; attempt < 4 && !read; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 40));
+        try {
+          read = (await clipboard.read()) || [];
+        } catch {}
+      }
+      if (!read) return { readable: false, complete: false, confidential: false, items: [], text: "", image: null };
+      const confidential = read.some((item) => (item.types || []).some(isConfidentialFormat));
+      let complete = true;
+      const items = [];
+      for (const item of read) {
+        const kept = {};
+        for (const type of item.types || []) {
+          try {
+            const data = await item.getType(type);
+            // The bytes are taken now: once the clipboard changes, the blob may be empty.
+            kept[type] = data && typeof data.arrayBuffer === "function" ? new Blob([await blobToBuffer(data)], { type }) : data;
+          } catch {
+            complete = false;
+          }
+        }
+        if (Object.keys(kept).length) items.push(kept);
+      }
+      return { readable: true, complete, confidential, items, text: await this.readText(), image: null };
+    },
+
+    /**
+     * Puts a snapshot back. When some of it cannot be written, the text alone is; content
+     * marked confidential whose marker would be lost is cleared instead. True when all is back.
+     */
+    async restore(snap) {
+      countWrite();
+      if (snap.items && (snap.complete || !snap.confidential)) {
+        try {
+          if (snap.items.length) await clipboard.write(snap.items.map((it) => new ClipboardItem(it)));
+          else clipboard.clear();
+          return snap.complete;
+        } catch {}
+      }
+      try {
+        if (snap.confidential) clipboard.clear();
+        else if (snap.image) await this.writeImage(snap.image);
+        else if (snap.text) await this.writeText(snap.text);
+        else clipboard.clear();
+      } catch {}
+      return false;
+    },
   };
 }
 
-module.exports = { createClipboardApi };
+module.exports = { createClipboardApi, isConfidentialFormat };

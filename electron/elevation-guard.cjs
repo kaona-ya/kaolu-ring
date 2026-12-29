@@ -1,5 +1,5 @@
-// Administrator mode (Windows): what an elevated Kaona Wheel starts runs as
-// Administrator too, and the programs it would start (Kaona apps, Capture,
+// Administrator mode (Windows): what an elevated Kaolu Ring starts runs as
+// Administrator too, and the programs it would start (Kaolu apps, Capture,
 // Player, the native daemon...) sit in folders the standard account can
 // write to. Two guards:
 //  - createLaunchGuard: one check, placed at the top of every function that
@@ -13,14 +13,46 @@
 //    It is checked on a copy placed in a folder only Administrators can write
 //    to (prepareElevatedDaemonCopy), and that copy is what starts.
 //
+// What still starts while elevated (the daemon, Windows' own PowerShell) gets
+// the environment of elevatedChildEnv, not the one of the session.
+//
 // No dependency on Electron: scripts/check.mts loads this module directly.
 
 const nodeCrypto = require("node:crypto");
 const nodeFs = require("node:fs");
 const path = require("node:path");
+const brand = require("./brand.json");
 
 const NATIVE_INTEGRITY_FILE = "native-integrity.json";
 const SHA256_RE = /^[a-f0-9]{64}$/;
+
+/** Shown when a launch is refused, by the guard or by the tool that asked for it. */
+function launchRefusedMessage(msgLocale) {
+  return msgLocale(
+    "Mode Administrateur : les commandes et programmes ne sont pas lancés. Relancez Kaolu Ring normalement pour les utiliser.",
+    "Administrator mode: commands and programs are not launched. Restart Kaolu Ring normally to use them."
+  );
+}
+
+// Variables that tell the .NET runtime, PowerShell or Windows what to load into a process.
+const RUNTIME_ENV_RE =
+  /^(?:COR_|CORECLR_|COMPLUS_|DOTNET_|APPDOMAIN_MANAGER_|__COMPAT_LAYER$|DEVPATH$|PSMODULEPATH$|PSMODULEANALYSISCACHEPATH$)/i;
+
+/**
+ * Environment for a program started by an elevated Kaolu Ring: the one of the
+ * session (set by the standard account) without the variables above, and with
+ * the real Windows folder. `system32` comes from the loader, not from `env`.
+ */
+function elevatedChildEnv(env, system32) {
+  const out = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (!RUNTIME_ENV_RE.test(name) && !/^(?:SYSTEMROOT|WINDIR)$/i.test(name)) out[name] = value;
+  }
+  const windowsDir = path.win32.dirname(String(system32));
+  out.SystemRoot = windowsDir;
+  out.windir = windowsDir;
+  return out;
+}
 
 /**
  * @param {object} deps
@@ -46,12 +78,7 @@ function createLaunchGuard({ isElevated, notify, msgLocale, now = Date.now, noti
     if (t - lastNoticeAt >= noticeEveryMs) {
       lastNoticeAt = t;
       try {
-        notify(
-          msgLocale(
-            "Mode Administrateur : les commandes et programmes ne sont pas lancés. Relancez Kaona Wheel normalement pour les utiliser.",
-            "Administrator mode: commands and programs are not launched. Restart Kaona Wheel normally to use them."
-          )
-        );
+        notify(launchRefusedMessage(msgLocale));
       } catch {}
     }
     return true;
@@ -96,7 +123,7 @@ function verifyDaemonIntegrity({ exePath, manifestPath, elevated, packaged, fs =
   return { ok: true, checked: true };
 }
 
-/** Refusals that may come from a passing state (antivirus scan, lock): tried again, a few times. */
+/** Refusals that may come from a passing state (file held by another program): tried again, a few times. */
 const RETRYABLE_REFUSALS = new Set(["unreadable", "copy_failed"]);
 const MAX_RETRYABLE_REFUSALS = 3;
 
@@ -127,13 +154,13 @@ function createDaemonRefusalLatch({ maxRetries = MAX_RETRYABLE_REFUSALS } = {}) 
 }
 
 // ─── Elevated daemon copy ────────────────────────────────────────────────────
-// Kaona Wheel is installed per user, in a folder the standard account can
+// Kaolu Ring is installed per user, in a folder the standard account can
 // write to. Checking wheel-hook.exe there and then starting it by its path
 // leaves a gap (the file, or a DLL or .exe.config beside it, can be swapped
 // in between). Elevated, the daemon is copied alone into a new folder under
 // Program Files that only Administrators and SYSTEM can write to; the hash is
 // checked on that copy, and that copy is what starts.
-const ADMIN_DAEMON_DIR_NAME = "Kaona Wheel Admin";
+const ADMIN_DAEMON_DIR_NAME = `${brand.app} Admin`;
 // By SID: group names are translated (« Administrateurs » on a French Windows).
 const SID_ADMINISTRATORS = "*S-1-5-32-544";
 const SID_SYSTEM = "*S-1-5-18";
@@ -167,7 +194,7 @@ function isPlainDirectory(p, fs) {
 const isAccessDenied = (err) => !!err && (err.code === "EPERM" || err.code === "EACCES");
 
 /**
- * Copies `sourceExe` alone into a new folder `<programFilesDir>\Kaona Wheel Admin\<random>`.
+ * Copies `sourceExe` alone into a new folder `<programFilesDir>\Kaolu Ring Admin\<random>`.
  * `runIcacls(args)` resolves true when icacls succeeded.
  * Resolves { ok: true, dir, exePath } or { ok: false, reason }:
  *  - "not_admin": Program Files refused the folder, so this process is not elevated;
@@ -228,10 +255,19 @@ async function prepareElevatedDaemonCopy({
   return { ok: true, dir, exePath };
 }
 
+/** Same folder, under the app's earlier names: only emptied. */
+const EARLIER_ADMIN_DAEMON_DIR_NAMES = brand.earlierNames.map((name) => `${name} Admin`);
+
 /** Removes the copies left by earlier elevated runs (a running daemon keeps its file locked). */
 function sweepElevatedDaemonCopies({ programFilesDir, keep = "", fs = nodeFs }) {
-  const root = path.join(String(programFilesDir || ""), ADMIN_DAEMON_DIR_NAME);
-  if (!programFilesDir || !isPlainDirectory(root, fs)) return;
+  if (!programFilesDir) return;
+  for (const name of [ADMIN_DAEMON_DIR_NAME, ...EARLIER_ADMIN_DAEMON_DIR_NAMES]) {
+    sweepFolder(path.join(String(programFilesDir), name), keep, fs);
+  }
+}
+
+function sweepFolder(root, keep, fs) {
+  if (!isPlainDirectory(root, fs)) return;
   let names = [];
   try {
     names = fs.readdirSync(root);
@@ -248,11 +284,11 @@ function sweepElevatedDaemonCopies({ programFilesDir, keep = "", fs = nodeFs }) 
 }
 
 // ─── Install folder (Windows) ────────────────────────────────────────────────
-// Elevated, Kaona Wheel only runs from a folder the standard account cannot
+// Elevated, Kaolu Ring only runs from a folder the standard account cannot
 // write to: an installation under Program Files (machine install, or the
 // Microsoft Store's WindowsApps folder, which sits inside it). The per-user
 // installer puts it in %LOCALAPPDATA%\Programs, where anything the user runs
-// could swap Kaona Wheel.exe, app.asar or a DLL loaded beside it, and an
+// could swap Kaolu Ring.exe, app.asar or a DLL loaded beside it, and an
 // Administrator start would then run that code as Administrator.
 // Allowlist, not a write test (elevated, every folder is writable) and not
 // %LOCALAPPDATA% (the environment comes from the standard account): the roots
@@ -310,8 +346,8 @@ function userWritableInstallMessage(msgLocale) {
   return {
     title: msgLocale("Mode Administrateur indisponible", "Administrator mode unavailable"),
     detail: msgLocale(
-      "Kaona Wheel est installé hors de Program Files (par exemple dans AppData), dans un dossier que tout programme de votre session peut modifier. Lancé en Administrateur depuis ce dossier, un fichier modifié y obtiendrait les droits Administrateur : Kaona Wheel refuse donc de démarrer en mode Administrateur.\n\nRelancez Kaona Wheel normalement, sans « Exécuter en tant qu'administrateur ». Le mode Administrateur reste possible avec une installation dans Program Files (ou depuis le Microsoft Store).",
-      "Kaona Wheel is installed outside Program Files (for example in AppData), in a folder any program in your session can modify. Started as Administrator from that folder, a modified file there would get Administrator rights, so Kaona Wheel refuses to start in Administrator mode.\n\nStart Kaona Wheel normally, without \"Run as administrator\". Administrator mode remains available with an installation under Program Files (or from the Microsoft Store)."
+      "Kaolu Ring est installé hors de Program Files (par exemple dans AppData), dans un dossier que tout programme de votre session peut modifier. Lancé en Administrateur depuis ce dossier, un fichier modifié y obtiendrait les droits Administrateur : Kaolu Ring refuse donc de démarrer en mode Administrateur.\n\nRelancez Kaolu Ring normalement, sans « Exécuter en tant qu'administrateur ». Le mode Administrateur reste possible avec une installation dans Program Files (ou depuis le Microsoft Store).",
+      "Kaolu Ring is installed outside Program Files (for example in AppData), in a folder any program in your session can modify. Started as Administrator from that folder, a modified file there would get Administrator rights, so Kaolu Ring refuses to start in Administrator mode.\n\nStart Kaolu Ring normally, without \"Run as administrator\". Administrator mode remains available with an installation under Program Files (or from the Microsoft Store)."
     ),
   };
 }
@@ -344,6 +380,8 @@ module.exports = {
   createDaemonRefusalLatch,
   whenPagesLoaded,
   createLaunchGuard,
+  launchRefusedMessage,
+  elevatedChildEnv,
   readNativeIntegrity,
   sha256File,
   verifyDaemonIntegrity,

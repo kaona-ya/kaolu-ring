@@ -1,7 +1,7 @@
-// Kaona Wheel — Default Configuration (v2.5.3)
+// Kaolu Ring — Default Configuration (v2.5.3)
 // Cross-platform default profiles for Windows, macOS & Ubuntu:
 // Logitech MX Master 3 / 3S gestures, Google Antigravity, Claude Code & Claude Desktop,
-// Kaona Capture HTTP Loopback API (Photo, Video/GIF, AI Email Reply, OCR, Pin),
+// Kaolu Capture HTTP Loopback API (Photo, Video/GIF, AI Email Reply, OCR, Pin),
 // DaVinci Resolve, Adobe Suite, Figma, Browsers, IDEs, and Audio Device Switching.
 
 // Second trigger: off by default; the middle button is offered when the user turns it on.
@@ -24,7 +24,7 @@ function usesWindowsKey(t) {
 }
 
 const DEFAULT_CONFIG = {
-  version: "2.6.1",
+  version: "2.12.1",
   settings: {
     paused: false,
     onboardingCompleted: false,
@@ -37,7 +37,7 @@ const DEFAULT_CONFIG = {
     albumCoverHubBg: true, // Minimalist dimmed & translucent album artwork inside Hub circle when music plays
     dropToWheelEnabled: true, // Drop2Wheel contextual file ring when pressing shortcut while dragging a file
     magicSelectionRingAuto: false, // Show discreet bottom Magic Ring pill (Tab/Click to expand) without hijacking primary slices
-    kaonaCloudAutoSync: true, // Auto-backup & sync profiles/skins/themes via Kaona ID
+    kaonaCloudAutoSync: true, // Auto-backup & sync profiles/skins/themes via Kaolu Account
     livingCover: false,
     livingCoverReset: true,
     accentColor: "",
@@ -48,7 +48,7 @@ const DEFAULT_CONFIG = {
     closeBehavior: "tray", // "tray" | "quit"
     hideDockWhenMinimized: false, // Studio minimized/closed: no Dock icon (macOS) / taskbar button (Windows)
     pauseInFullscreen: true,
-    excludedExes: [], // Blacklisted executables/bundles where Kaona Wheel passes triggers through untouched
+    excludedExes: [], // Blacklisted executables/bundles where Kaolu Ring passes triggers through untouched
     openAtCenterOfScreen: false,
     osdEnabled: true,
     appProfilesEnabled: false, // Default = Same Global Wheel across ALL apps (muscle memory); user can opt-in to per-app profiles
@@ -70,13 +70,13 @@ const DEFAULT_CONFIG = {
     },
     secondaryTrigger: DEFAULT_SECONDARY_TRIGGER,
 
-    // Thumb Button Single-Tap Action (Kaona Flow Hands-Free Dictation)
+    // Thumb Button Single-Tap Action (Kaolu Voice Hands-Free Dictation)
     tapBehavior: "custom_action", // "custom_action" | "lock_wheel" | "none"
     tapAction: {
       type: "kaona_speech",
       mode: "handsfree",
     },
-    tapActionLabel: "Kaona Flow Dictation (Hands-Free)",
+    tapActionLabel: "Kaolu Voice Dictation (Hands-Free)",
     tapToLockEnabled: false,
 
     // Thumb Horizontal Wheel Default Behavior inside Wheel
@@ -105,7 +105,7 @@ const DEFAULT_CONFIG = {
   },
 
   profiles: [
-    // 1. GLOBAL DEFAULT PROFILE — Universal Cross-Platform Gestures + Kaona Capture + Live Audio Switcher
+    // 1. GLOBAL DEFAULT PROFILE — Universal Cross-Platform Gestures + Kaolu Capture + Live Audio Switcher
     {
       id: "global",
       name: "Global (Default)",
@@ -129,10 +129,10 @@ const DEFAULT_CONFIG = {
             label: "Open Windows Fan",
           },
         },
-        // 1 — NORTH-EAST (45° = Kaona Flow Voice Suite)
+        // 1 — NORTH-EAST (45° = Kaolu Voice Voice Suite)
         {
           id: "g-r1-ne",
-          label: "Kaona Flow",
+          label: "Kaolu Voice",
           subtitle: "Voice Dictation & AI",
           icon: "Mic",
           action: { type: "kaona_speech", mode: "handsfree" },
@@ -226,10 +226,10 @@ const DEFAULT_CONFIG = {
             ],
           },
         },
-        // 5 — SOUTH-WEST (225° = Kaona Capture Suite + Color Picker)
+        // 5 — SOUTH-WEST (225° = Kaolu Capture Suite + Color Picker)
         {
           id: "g-r1-sw",
-          label: "Kaona Capture",
+          label: "Kaolu Capture",
           subtitle: "Region · Video · AI Email",
           icon: "Camera",
           action: { type: "kaona_capture", mode: "photo" },
@@ -281,10 +281,10 @@ const DEFAULT_CONFIG = {
             ],
           },
         },
-        // 6 — WEST (270° = Edit Action Ring: Cut / Copy / Paste / Undo / Redo / Smart Selection)
+        // 6 — WEST (270° = Edit radial menu: Cut / Copy / Paste / Undo / Redo / Smart Selection)
         {
           id: "g-r1-left",
-          label: "Action Ring",
+          label: "Radial menu",
           subtitle: "Copy · Paste · Undo",
           icon: "Scissors",
           action: { type: "shortcut", keys: ["Primary", "C"] },
@@ -491,7 +491,7 @@ const DEFAULT_CONFIG = {
         },
         {
           id: "g-r2-7",
-          label: "Kaona Suite",
+          label: "Kaolu Suite",
           subtitle: "Installed Apps",
           icon: "Sparkles",
           action: { type: "kaona_bridge", appId: "kaona-speech" },
@@ -500,31 +500,31 @@ const DEFAULT_CONFIG = {
             items: [
               {
                 id: "kb-speech",
-                label: "Kaona Flow",
+                label: "Kaolu Voice",
                 icon: "Mic",
                 action: { type: "kaona_bridge", appId: "kaona-speech" },
               },
               {
                 id: "kb-capture",
-                label: "Kaona Capture",
+                label: "Kaolu Capture",
                 icon: "Camera",
                 action: { type: "kaona_bridge", appId: "kaona-capture" },
               },
               {
                 id: "kb-darkroom",
-                label: "Kaona Frame",
+                label: "Kaolu Lab",
                 icon: "Palette",
                 action: { type: "kaona_bridge", appId: "kaona-darkroom" },
               },
               {
                 id: "kb-video",
-                label: "Kaona Player (Video)",
+                label: "Kaolu Player (Video)",
                 icon: "Film",
                 action: { type: "kaona_bridge", appId: "kaona-video" },
               },
               {
                 id: "kb-music",
-                label: "Kaona Player (Music)",
+                label: "Kaolu Player (Music)",
                 icon: "Music",
                 action: { type: "kaona_bridge", appId: "kaona-music" },
               },
@@ -664,7 +664,7 @@ const DEFAULT_CONFIG = {
               },
               {
                 id: "agy-v-vis",
-                label: "Kaona Vision-Aware",
+                label: "Kaolu Vision-Aware",
                 icon: "Camera",
                 action: { type: "kaona_speech", mode: "vision_aware" },
               },
@@ -728,7 +728,7 @@ const DEFAULT_CONFIG = {
         {
           id: "agy-5",
           label: "Capture → Agent",
-          subtitle: "Kaona Capture to Chat",
+          subtitle: "Kaolu Capture to Chat",
           icon: "Camera",
           action: { type: "kaona_capture", mode: "capture_to_agent" },
           pushPast: {
@@ -1072,10 +1072,10 @@ const DEFAULT_CONFIG = {
       ring2: [],
     },
 
-    // 5. ADOBE SUITE & KAONA FRAME PROFILE
+    // 5. ADOBE SUITE & KAOLU LAB PROFILE
     {
       id: "adobe-suite",
-      name: "Adobe Suite & Kaona Frame",
+      name: "Adobe Suite & Kaolu Lab",
       icon: "Palette",
       isDefault: false,
       enabled: false,
@@ -1087,12 +1087,16 @@ const DEFAULT_CONFIG = {
         "illustrator.exe",
         "lightroom.exe",
         "blender.exe",
+        "kaolu lab.exe",
+        "kaolu player.exe",
+        "kao lab.exe",
+        "kao player.exe",
         "kaona-darkroom.exe",
         "kaona-video.exe",
         "kaona sample.exe",
         "kaona create.exe",
       ],
-      matchTitles: ["Adobe Photoshop", "Adobe Premiere", "After Effects", "Lightroom", "Kaona Darkroom"],
+      matchTitles: ["Adobe Photoshop", "Adobe Premiere", "After Effects", "Lightroom", "Kaolu Lab", "Kao Lab", "Kaona Darkroom"],
       matchChildExes: [],
       ring1: [
         {
@@ -1184,7 +1188,7 @@ const DEFAULT_CONFIG = {
         {
           id: "ad-6",
           label: "Capture Region",
-          subtitle: "Kaona Capture",
+          subtitle: "Kaolu Capture",
           icon: "Camera",
           action: { type: "kaona_capture", mode: "photo" },
         },
@@ -1248,7 +1252,7 @@ const DEFAULT_CONFIG = {
         {
           id: "yt-5",
           label: "Capture Video",
-          subtitle: "Kaona Capture",
+          subtitle: "Kaolu Capture",
           icon: "Camera",
           action: { type: "kaona_capture", mode: "photo" },
         },
@@ -1335,7 +1339,7 @@ const DEFAULT_CONFIG = {
         {
           id: "fg-6",
           label: "Capture → Agent",
-          subtitle: "Kaona Capture",
+          subtitle: "Kaolu Capture",
           icon: "Camera",
           action: { type: "kaona_capture", mode: "capture_to_agent" },
         },
@@ -1418,7 +1422,7 @@ const DEFAULT_CONFIG = {
         {
           id: "b-5",
           label: "AI Email Reply",
-          subtitle: "Kaona Capture Email",
+          subtitle: "Kaolu Capture Email",
           icon: "Send",
           action: { type: "kaona_capture", mode: "email" },
         },
@@ -1438,7 +1442,7 @@ const DEFAULT_CONFIG = {
         },
         {
           id: "b-8",
-          label: "Kaona Flow",
+          label: "Kaolu Voice",
           subtitle: "Voice Dictation & AI",
           icon: "Mic",
           action: { type: "kaona_speech", mode: "handsfree" },
@@ -1489,7 +1493,7 @@ const DEFAULT_CONFIG = {
         {
           id: "c-6",
           label: "Capture → Agent",
-          subtitle: "Kaona Capture",
+          subtitle: "Kaolu Capture",
           icon: "Camera",
           action: { type: "kaona_capture", mode: "capture_to_agent" },
         },
@@ -1697,7 +1701,7 @@ const DEFAULT_CONFIG = {
     {
       id: "smart-capture-pin",
       name: "Capture Region & Pin Reference",
-      description: "Triggers Kaona Capture region screenshot and pins the last capture on screen.",
+      description: "Triggers Kaolu Capture region screenshot and pins the last capture on screen.",
       macroType: "smart_action",
       playbackMode: "once",
       repeatCount: 1,
@@ -1748,7 +1752,7 @@ const DEFAULT_CONFIG = {
 
   scratchpad: {
     content:
-      "# Kaona Wheel Quick Notes\n- Hold trigger (Alt+Space or Mouse Button) & flick toward any slice\n- Push past a slice rim to open sub-fans or radial sliders (Volume, Brightness, Open Windows)\n- Press Space or / while the wheel is open for Omni-Search\n- Right-click while holding to cancel without firing\n",
+      "# Kaolu Ring Quick Notes\n- Hold trigger (Alt+Space or Mouse Button) & flick toward any slice\n- Push past a slice rim to open sub-fans or radial sliders (Volume, Brightness, Open Windows)\n- Press Space or / while the wheel is open for Omni-Search\n- Right-click while holding to cancel without firing\n",
     updatedAt: new Date().toISOString(),
   },
 

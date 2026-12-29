@@ -10,13 +10,13 @@
 // Linux: not compatible. Electron implements the asar integrity check on macOS
 // and Windows only (https://www.electronjs.org/docs/latest/tutorial/asar-integrity);
 // on Linux the fuse exists but nothing reads it, so turning it on would protect
-// nothing. There the .deb puts app.asar in /opt/kaona-wheel, owned by root
+// nothing. There the .deb puts app.asar in /opt/kaolu-ring, owned by root
 // (dpkg-deb --root-owner-group): a program of the user's account cannot change it.
 // Re-check this when moving to a newer Electron.
 //
 // Usage:
-//   node scripts/apply-fuses.mjs linux "<install dir>/kaona-wheel-bin"
-//   node scripts/apply-fuses.mjs macos "<path>/Kaona Wheel.app"
+//   node scripts/apply-fuses.mjs linux "<install dir>/kaolu-ring-bin"
+//   node scripts/apply-fuses.mjs macos "<path>/Kaolu Ring.app"
 // On macOS, run it after every Info.plist edit and before codesign: changing
 // the plist or the binary invalidates the signature.
 import crypto from "node:crypto";
@@ -28,7 +28,7 @@ import { getRawHeader } from "@electron/asar";
 
 const [, , mode, target] = process.argv;
 if (!["macos", "linux"].includes(mode) || !target || !fs.existsSync(target)) {
-  console.error('Usage: node scripts/apply-fuses.mjs <macos|linux> <"Kaona Wheel.app" | kaona-wheel-bin>');
+  console.error('Usage: node scripts/apply-fuses.mjs <macos|linux> <"Kaolu Ring.app" | kaolu-ring-bin>');
   process.exit(1);
 }
 

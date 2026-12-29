@@ -4,6 +4,8 @@ const os = require("os");
 const { spawn } = require("child_process");
 const electronMod = require("electron");
 const { createClipboardApi } = require("./clipboard-async.cjs");
+const { describeNoSelection } = require("./selection-probe.cjs");
+const { localPhrase } = require("./native-phrases.cjs");
 const { clipboard, nativeImage, shell } =
   typeof electronMod === "object" && electronMod ? electronMod : {};
 
@@ -16,9 +18,11 @@ function clipboardApi() {
   return cachedClipboardApi;
 }
 
-// Kaona Capture's local bridge, with the token Capture requires since 1.7.5
+// Kaolu Capture's local bridge, with the token Capture requires since 1.7.5
 // (see capture-bridge.cjs). KAONA_CAPTURE_PORT still overrides the port.
 const { createCaptureBridgeClient } = require("./capture-bridge.cjs");
+const { SUITE_APPS, findSuiteApp } = require("./suite-apps.cjs");
+const { apps: SUITE } = require("./brand.json");
 const captureBridge = createCaptureBridgeClient({ portOverride: Number(process.env.KAONA_CAPTURE_PORT) || 0 });
 const fileOpenGuard = require("./file-open-guard.cjs");
 
@@ -84,33 +88,11 @@ function findKaonaCaptureBinary() {
     if (fs.existsSync(custom)) return custom;
   }
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  if (process.platform === "win32") {
-    const candidates = [
-      path.join(localAppData, "Programs", "Kaona Capture", "Kaona Capture.exe"),
-      path.join(localAppData, "Kaona Capture", "Kaona Capture.exe"),
-    ];
-    return candidates.find((p) => fs.existsSync(p)) || null;
-  }
-  if (process.platform === "darwin") {
-    for (const p of [
-      "/Applications/Kaona Capture.app/Contents/MacOS/Kaona Capture",
-      path.join(os.homedir(), "Applications", "Kaona Capture.app", "Contents", "MacOS", "Kaona Capture"),
-      "/Applications/Kaona Capture.app",
-      path.join(os.homedir(), "Applications", "Kaona Capture.app"),
-    ]) {
-      if (fs.existsSync(p)) return p;
-    }
-  }
-  if (process.platform === "linux") {
-    for (const p of [
-      "/usr/bin/kaona-capture",
-      "/opt/kaona-capture/kaona-capture",
-      path.join(os.homedir(), ".local", "bin", "kaona-capture"),
-    ]) {
-      if (fs.existsSync(p)) return p;
-    }
-  }
-  return null;
+  const found = findSuiteApp("kaona-capture", { platform: process.platform, home: os.homedir(), localAppData });
+  if (!found) return null;
+  if (process.platform !== "darwin") return found;
+  const program = path.join(found, "Contents", "MacOS", path.basename(found, ".app"));
+  return fs.existsSync(program) ? program : found;
 }
 
 function findAntigravityBinary(lastForeground) {
@@ -193,13 +175,13 @@ async function triggerKaonaCapture(mode, helpers) {
     return { ok: true, via: "http_bridge", mode };
   }
 
-  // Bridge unavailable: what follows starts Kaona Capture (its program or its
+  // Bridge unavailable: what follows starts Kaolu Capture (its program or its
   // protocol handler), which an elevated Wheel would start as Administrator.
   if (await launchRefusedWhenElevated()) {
     return { ok: false, blocked: true, reason: "elevated", mode };
   }
 
-  // 2. Fallback: Spawn Kaona Capture binary with matching CLI flag
+  // 2. Fallback: Spawn Kaolu Capture binary with matching CLI flag
   const flagMap = {
     photo: "--capture",
     fullscreen: "--fullscreen",
@@ -224,7 +206,7 @@ async function triggerKaonaCapture(mode, helpers) {
     await shell.openExternal(`kaona-capture://${mode}`);
     return { ok: true, via: "protocol", mode };
   } catch {
-    return { ok: false, error: "Kaona Capture non détecté" };
+    return { ok: false, error: `${SUITE.clip} non détecté` };
   }
 }
 
@@ -238,7 +220,7 @@ function refreshRecentCapturesAsync() {
       const results = [];
       const seenPaths = new Set();
 
-      // 1. Query live Kaona Capture library first. Its paths are only kept for
+      // 1. Query live Kaolu Capture library first. Its paths are only kept for
       // a media file inside Capture's folders (file-open-guard.cjs).
       const captureRoots = getRecentFileRoots().captures;
       const lib = await httpJsonRequest("GET", "/api/library?limit=6", null, 280);
@@ -258,11 +240,10 @@ function refreshRecentCapturesAsync() {
         }
       }
 
-      // 2. Scan Kaona Capture folders & Desktop/Screenshots for recent media
+      // 2. Scan Kaolu Capture folders & Desktop/Screenshots for recent media
       const home = os.homedir();
       const dirs = [
-        path.join(home, "Pictures", "Kaona Capture"),
-        path.join(home, "Videos", "Kaona Capture"),
+        ...SUITE_APPS["kaona-capture"].names.flatMap((n) => [path.join(home, "Pictures", n), path.join(home, "Videos", n)]),
         path.join(home, "Pictures", "Screenshots"),
         path.join(home, "Desktop"),
       ];
@@ -745,7 +726,7 @@ function buildDropFileSlices(filePaths = [], opts = {}) {
         : mk("webp", "Convert to WebP", "Lightweight WebP", "Image", "img_to_webp"),
       mk("half", "Resize 50%", "Scale ×0.5", "Minimize2", "img_resize_50"),
       mk("copyimg", "Copy Image", "Clipboard Image", "Copy", "copy_image"),
-      mk("darkroom", "Kaona Frame", "Edit Photo", "Aperture", "open_kaona_app", "darkroom"),
+      mk("darkroom", SUITE.lab, "Edit Photo", "Aperture", "open_kaona_app", "darkroom"),
       mk("qr", "Wi-Fi QR Code", "Mobile Download", "QrCode", "lan_qr_share"),
       mk("shelf", "File Shelf", "Pin to Drop Shelf", "FolderPlus", "drop_shelf"),
     ];
@@ -760,8 +741,8 @@ function buildDropFileSlices(filePaths = [], opts = {}) {
       mk("mp4", "Compress MP4", "Lightweight H.264", "Film", "video_compress_mp4"),
       mk("wav", "Extract WAV", "48 kHz PCM Audio", "Music", "video_extract_wav"),
       isAudio
-        ? mk("kmusic", "Kaona Player", "Play Track", "Play", "open_kaona_app", "music")
-        : mk("kvideo", "Kaona Player", "Open in Studio", "Film", "open_kaona_app", "video"),
+        ? mk("kmusic", SUITE.player, "Play Track", "Play", "open_kaona_app", "music")
+        : mk("kvideo", SUITE.player, "Open in Studio", "Film", "open_kaona_app", "video"),
       mk("qr", "Wi-Fi QR Code", "Mobile Download", "QrCode", "lan_qr_share"),
       mk("copypath", "Copy Path", "Full File Path", "Clipboard", "copy_path"),
       mk("shelf", "File Shelf", "Pin to Drop Shelf", "FolderPlus", "drop_shelf"),
@@ -772,7 +753,7 @@ function buildDropFileSlices(filePaths = [], opts = {}) {
     mk("ls", "LocalSend", "LAN Share", "Send", "localsend"),
     hasScpPeer
       ? mk("scp", scpLabel, "Direct SCP", "Laptop", "scp_peer")
-      : mk("kpdf", "Kaona Files", "Open Document", "FileText", "open_kaona_app", "pdf"),
+      : mk("kpdf", SUITE.files, "Open Document", "FileText", "open_kaona_app", "pdf"),
     mk("zip", "ZIP Archive", "Compress File", "Archive", "zip_archive"),
     mk("copypath", "Copy Path", "Full File Path", "Clipboard", "copy_path"),
     mk("sha", "SHA-256 & Size", "Copy Checksum", "Shield", "sha256_info"),
@@ -832,7 +813,7 @@ function buildMagicSelectionSlices(kind, rawText, opts = {}) {
       sel("open", "Open Link", "Default Browser", "ExternalLink", "open_url_or_path"),
       sel("cleanurl", "Clean Tracking URL", "Strip UTM Trackers", "Shield", "strip_url_trackers"),
       sel("qr", "Mobile QR Code", "Scan on Phone", "QrCode", "qr_from_text"),
-      sel("kvid", "Kaona Player", "Open Stream", "Film", "open_kaona_video"),
+      sel("kvid", SUITE.player, "Open Stream", "Film", "open_kaona_video"),
       ...remoteNoteSlices,
       sel("tr", "Translate (DeepL)", "Translate Page/Text", "Languages", "translate_deepl"),
       sel("agy", "Send to Antigravity", "Analyze URL", "Bot", "send_to_antigravity"),
@@ -857,7 +838,7 @@ function buildMagicSelectionSlices(kind, rawText, opts = {}) {
       {
         id: "msel_rewrite",
         label: "Rewrite",
-        subtitle: "Kaona Flow AI",
+        subtitle: `${SUITE.voice} AI`,
         icon: "Wand2",
         action: { type: "kaona_speech", mode: "command_rewrite" },
       },
@@ -913,7 +894,7 @@ function buildMagicSelectionSlices(kind, rawText, opts = {}) {
     {
       id: "msel_rephrase",
       label: "Rephrase",
-      subtitle: "Kaona Flow AI",
+      subtitle: `${SUITE.voice} AI`,
       icon: "Sparkles",
       action: { type: "kaona_speech", mode: "quick_rephrase" },
     },
@@ -1047,6 +1028,7 @@ async function executeAiAgentCommand(action, helpers) {
     case "agy_new_conv_window": {
       const agyBin = findAntigravityBinary(lastForeground);
       if (agyBin) {
+        if (await launchRefusedWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
         spawnPlatformBinary(agyBin, ["--new-window"], true);
       } else {
         sendToDaemon({ cmd: "send_chord", keys: ["Primary", "Shift", "N"], delayBeforeMs: 25 });
@@ -1066,6 +1048,8 @@ async function executeAiAgentCommand(action, helpers) {
       return { ok: true };
 
     case "agy_split_windows_50_50": {
+      const agyBin = findAntigravityBinary(lastForeground);
+      if (agyBin && (await launchRefusedWhenElevated())) return { ok: false, blocked: true, reason: "elevated" };
       // Snap current Antigravity window to Left 50%, open a second Antigravity window and snap it Right 50%
       sendToDaemon({
         cmd: "snap_window",
@@ -1073,7 +1057,6 @@ async function executeAiAgentCommand(action, helpers) {
         mode: "left",
       });
       await sleep(120);
-      const agyBin = findAntigravityBinary(lastForeground);
       if (agyBin) {
         spawnPlatformBinary(agyBin, ["--new-window"], true);
       } else {
@@ -1142,6 +1125,8 @@ async function executeAiAgentCommand(action, helpers) {
     case "claude_new_conv_window":
       if (isClaudeDesktop) {
         sendToDaemon({ cmd: "send_chord", keys: ["Primary", "Shift", "N"], delayBeforeMs: 25 });
+      } else if (await launchRefusedWhenElevated()) {
+        return { ok: false, blocked: true, reason: "elevated" };
       } else if (process.platform === "win32") {
         spawn("wt.exe", ["new-tab", "powershell.exe", "-NoExit", "-Command", "claude"], {
           detached: true,
@@ -1168,6 +1153,7 @@ async function executeAiAgentCommand(action, helpers) {
         await sleep(450);
         sendToDaemon({ cmd: "type_text", text: "claude\n", delayBeforeMs: 20 });
       } else {
+        if (!isClaudeDesktop && (await launchRefusedWhenElevated())) return { ok: false, blocked: true, reason: "elevated" };
         // Snap current Claude window Left 50% + spawn/open new Claude window Right 50%
         sendToDaemon({
           cmd: "snap_window",
@@ -1274,7 +1260,7 @@ async function executeCreativeCommand(action, helpers) {
   };
 
   if (cmdId === "resolve_marker_voice") {
-    // Place marker & open Resolve marker dialog (M twice), then start Kaona Speech handsfree dictation!
+    // Place marker & open Resolve marker dialog (M twice), then start Kaolu Voice handsfree dictation!
     sendToDaemon({ cmd: "send_chord", keys: ["M"], delayBeforeMs: 25 });
     await sleep(90);
     sendToDaemon({ cmd: "send_chord", keys: ["M"], delayBeforeMs: 15 });
@@ -1379,6 +1365,20 @@ function transformSelectionText(rawText, op) {
   return { text: txt, changed: false };
 }
 
+// Conversions of what was copied, written back to the clipboard: nothing leaves this
+// device. Operations outside these two lists work on the selection only.
+const CLIPBOARD_CONVERSIONS = new Set([
+  "copy_color_hex",
+  "copy_color_rgb",
+  "copy_color_oklch",
+  "convert_color",
+  "format_json",
+  "minify_json",
+  "strip_url_trackers",
+]);
+// Text tools that stay on this device too: the selection, or what was copied without one.
+const LOCAL_TEXT_TOOLS = new Set(["case_cycle", "clean_text", "encode_decode", "slugify", "count_stats"]);
+
 async function executeSelectionAction(action, helpers) {
   const {
     lastForeground,
@@ -1390,7 +1390,7 @@ async function executeSelectionAction(action, helpers) {
     launchKaonaEcosystemApp,
     locale,
   } = helpers;
-  const isFr = String(locale || "en").toLowerCase().startsWith("fr");
+  const say = (fr, en, ...values) => localPhrase(String(locale || "en").toLowerCase().split(/[-_]/)[0], fr, en, ...values);
   const op = action.operation || "smart_auto";
   const isRemoteNoteOp =
     op === "remote_note_1" || op === "remote_note_2" || String(op).startsWith("roadmap_note_");
@@ -1426,46 +1426,35 @@ async function executeSelectionAction(action, helpers) {
     return { ok: true, revealed: true };
   }
 
-  let txt = typeof action.rawText === "string" && action.rawText.trim() ? action.rawText.trim() : "";
-
-  // Copy highlighted selection if triggered from a standard wheel slice without pre-captured rawText
-  if (!txt) {
-    if (
-      isRemoteNoteOp ||
-      [
-        "smart_auto",
-        "case_cycle",
-        "clean_text",
-        "encode_decode",
-        "count_stats",
-        "slugify",
-        "web_search",
-        "translate_deepl",
-        "qr_from_text",
-        "send_to_antigravity",
-        "send_to_claude",
-      ].includes(op)
-    ) {
-      sendToDaemon({ cmd: "send_chord", keys: ["Primary", "C"], delayBeforeMs: 20 });
-      await sleep(110);
-    }
-    txt = String((await clipboardApi().readText()) || "").trim();
-  }
-
-  if (!txt) return { ok: false };
-
   const notify = (message, icon = "CheckCircle2") => {
     if (typeof broadcast === "function" && message) {
       broadcast("toast:notify", { label: message, message, icon });
     }
   };
 
+  let txt = typeof action.rawText === "string" && action.rawText.trim() ? action.rawText.trim() : "";
+
+  // Started from a standard wheel slice, without a text captured beforehand.
+  if (!txt && CLIPBOARD_CONVERSIONS.has(op)) {
+    txt = String((await clipboardApi().readText()) || "").trim();
+    if (!txt) return { ok: false };
+  }
+  if (!txt) {
+    const sel = typeof helpers.readSelection === "function" ? await helpers.readSelection() : { status: "empty", text: "" };
+    txt = sel.text;
+    if (!txt && LOCAL_TEXT_TOOLS.has(op)) txt = String((await clipboardApi().readText()) || "").trim();
+    if (!txt) {
+      notify(describeNoSelection(sel.status, say), "AlertTriangle");
+      return { ok: false, reason: "no_selection" };
+    }
+  }
+
   if (["case_cycle", "clean_text", "encode_decode", "slugify"].includes(op)) {
     const res = transformSelectionText(txt, op);
     if (res.changed && res.text) {
       await clipboardApi().writeText(res.text);
       sendToDaemon({ cmd: "paste_to_target", hwnd: (lastForeground && lastForeground.hwnd) || 0 });
-      notify(`${isFr ? "Copié" : "Copied"}: ${res.text.slice(0, 42)}`);
+      notify(say("Copié : {0}", "Copied: {0}", res.text.slice(0, 42)));
       return { ok: true, transformed: res.text };
     }
     return { ok: false };
@@ -1474,6 +1463,15 @@ async function executeSelectionAction(action, helpers) {
   if (op === "count_stats") {
     const res = transformSelectionText(txt, "count_stats");
     if (res.stats && typeof broadcast === "function") {
+      const { words, chars, lines, tokensEst } = res.stats;
+      res.stats.summary = say(
+        "Mots : {0} · Caractères : {1} · Lignes : {2} · Tokens IA : ~{3}",
+        "Words: {0} · Characters: {1} · Lines: {2} · AI tokens: ~{3}",
+        words,
+        chars,
+        lines,
+        tokensEst
+      );
       broadcast("selection:stats", res.stats);
       notify(res.stats.summary);
     }
@@ -1490,7 +1488,7 @@ async function executeSelectionAction(action, helpers) {
         ? `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`
         : rgbToOklch(rgb.r, rgb.g, rgb.b);
     await clipboardApi().writeText(out);
-    notify(`${isFr ? "Couleur copiée" : "Color copied"}: ${out}`);
+    notify(say("Couleur copiée : {0}", "Color copied: {0}", out));
     return { ok: true, converted: out };
   }
 
@@ -1499,7 +1497,7 @@ async function executeSelectionAction(action, helpers) {
     if (rgb) {
       const converted = /^oklch\(/i.test(txt) ? rgbToHex(rgb) : rgbToOklch(rgb.r, rgb.g, rgb.b);
       await clipboardApi().writeText(converted);
-      notify(`${isFr ? "Converti" : "Converted"}: ${converted}`);
+      notify(say("Converti : {0}", "Converted: {0}", converted));
       return { ok: true, converted };
     }
   }
@@ -1508,11 +1506,7 @@ async function executeSelectionAction(action, helpers) {
     try {
       const mini = JSON.stringify(JSON.parse(txt));
       await clipboardApi().writeText(mini);
-      notify(
-        isFr
-          ? `JSON minifié (${mini.length} car.) copié`
-          : `Minified JSON (${mini.length} chars) copied`
-      );
+      notify(say("JSON minifié copié (caractères : {0})", "Minified JSON copied ({0} characters)", mini.length));
       return { ok: true, transformed: mini };
     } catch {
       return { ok: false };
@@ -1526,7 +1520,7 @@ async function executeSelectionAction(action, helpers) {
       if (op === "smart_auto") {
         sendToDaemon({ cmd: "paste_to_target", hwnd: (lastForeground && lastForeground.hwnd) || 0 });
       }
-      notify(isFr ? "JSON formaté copié" : "Formatted JSON copied");
+      notify(say("JSON formaté copié", "Formatted JSON copied"));
       return { ok: true };
     } catch {}
   }
@@ -1534,7 +1528,7 @@ async function executeSelectionAction(action, helpers) {
   if (op === "strip_url_trackers") {
     const cleanUrl = stripTrackingParamsFromUrl(txt);
     await clipboardApi().writeText(cleanUrl);
-    notify(isFr ? "URL nettoyée copiée" : "Clean URL copied");
+    notify(say("URL nettoyée copiée", "Clean URL copied"));
     return { ok: true, transformed: cleanUrl };
   }
 
@@ -1565,7 +1559,7 @@ async function executeSelectionAction(action, helpers) {
       });
       if (r && r.ok) {
         const boardLabel = (r.summary && r.summary.title) || "Remote Notes";
-        notify(isFr ? `Note ajoutée : ${boardLabel}` : `Note added: ${boardLabel}`);
+        notify(say("Note ajoutée : {0}", "Note added: {0}", boardLabel));
         return { ok: true };
       }
     }
@@ -1597,17 +1591,18 @@ async function executeSelectionAction(action, helpers) {
     await clipboardApi().writeText(txt);
     const agyBin = findAntigravityBinary(lastForeground);
     if (agyBin) {
+      if (await launchRefusedWhenElevated()) return { ok: false, blocked: true, reason: "elevated" };
       spawnPlatformBinary(agyBin, [], false);
       await sleep(320);
       sendToDaemon({ cmd: "send_chord", keys: ["Primary", "V"], delayBeforeMs: 30 });
     }
-    notify(isFr ? "Copié pour Antigravity" : "Copied for Antigravity");
+    notify(say("Copié pour Antigravity", "Copied for Antigravity"));
     return { ok: true };
   }
 
   if (op === "send_to_claude") {
     await clipboardApi().writeText(txt);
-    notify(isFr ? "Copié pour Claude" : "Copied for Claude");
+    notify(say("Copié pour Claude", "Copied for Claude"));
     return { ok: true };
   }
 
@@ -1616,8 +1611,9 @@ async function executeSelectionAction(action, helpers) {
       await shell.openExternal(txt);
       return { ok: true };
     }
+    // Local paths only: a network one is never looked at.
     const cleanPath = txt.replace(/^"|"$/g, "");
-    if (fs.existsSync(cleanPath)) {
+    if (fileOpenGuard.isLocalAbsolutePath(cleanPath) && fs.existsSync(cleanPath)) {
       shell.showItemInFolder(cleanPath);
       return { ok: true };
     }

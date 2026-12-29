@@ -4,6 +4,8 @@ import type { SupportedLocale, WheelSkinId, WheelSlice } from "../types/wheel";
 import { describeAnnularSector, describeArcStroke, polarToCartesian } from "./wheelGeometry";
 import { KaonaIcon } from "./icons";
 import { trText } from "./i18n";
+import { fitPillRing, fitRing } from "./textMetrics";
+import { folderDots, LABEL_GAP, LABEL_LINE_HEIGHT, PILL_CORNER } from "./wheelLabelFit";
 
 export {
   type WheelSkinMeta,
@@ -15,6 +17,48 @@ export {
   shortProfileLabel,
 } from "./wheelSkinModel";
 
+/** Icon and name of a slice, on one vertical axis, the block centred on (x, y). */
+export function SliceContent(props: {
+  x: number;
+  y: number;
+  icon: React.ReactNode;
+  iconSize: number;
+  lines: string[];
+  fontSize: number;
+  iconClass: string;
+  textClass: string;
+}): React.ReactElement {
+  const { x, y, icon, iconSize, lines, fontSize, iconClass, textClass } = props;
+  const lineHeight = fontSize * LABEL_LINE_HEIGHT;
+  const height = iconSize + (lines.length > 0 ? LABEL_GAP + lineHeight * lines.length : 0);
+  const width = 240;
+  return (
+    <foreignObject
+      x={x - width / 2}
+      y={y - height / 2}
+      width={width}
+      height={height}
+      className="pointer-events-none"
+      style={{ overflow: "visible" }}
+    >
+      <div className="flex flex-col items-center">
+        <div className={`flex items-center justify-center shrink-0 ${iconClass}`} style={{ height: iconSize }}>
+          {icon}
+        </div>
+        {lines.length > 0 && (
+          <span
+            dir="auto"
+            className={`block text-center font-medium whitespace-pre ${textClass}`}
+            style={{ marginTop: LABEL_GAP, fontSize, lineHeight: `${lineHeight}px` }}
+          >
+            {lines.join("\n")}
+          </span>
+        )}
+      </div>
+    </foreignObject>
+  );
+}
+
 export function renderStyledWheelRing(opts: {
   slices: WheelSlice[];
   cx: number;
@@ -24,6 +68,8 @@ export function renderStyledWheelRing(opts: {
   skin: WheelSkinId;
   locale: SupportedLocale;
   isOuterRing?: boolean;
+  /** Slices of the other ring drawn at the same time; 0 when this one is alone. */
+  otherRingCount?: number;
   dimmed?: boolean;
   sizeScale?: number;
   selectedIdx: number;
@@ -46,6 +92,7 @@ export function renderStyledWheelRing(opts: {
     skin,
     locale,
     isOuterRing = false,
+    otherRingCount = 0,
     dimmed = false,
     sizeScale = 1,
     selectedIdx,
@@ -64,8 +111,48 @@ export function renderStyledWheelRing(opts: {
 
   const count = slices.length;
   const step = 360 / count;
-  const midR = (innerR + outerR) * 0.5;
   const hideLabels = skin === "compact_zen";
+  const isPills = skin === "floating_pills";
+  const sectorGap =
+    skin === "tactical_hud"
+      ? 4.4
+      : skin === "soft_aura"
+      ? 3.2
+      : skin === "compact_zen"
+      ? 2.4
+      : isOuterRing
+      ? 1.4
+      : 1.8;
+
+  const iconSize = Math.round((hideLabels ? 19 : isOuterRing ? 14 : 18) * sizeScale);
+  const fontSizes = (isOuterRing ? [9.5, 9] : [10.5, 10, 9.5, 9]).map((size) => size * sizeScale);
+  const labels = slices.map((slice) => (hideLabels ? "" : trText(locale, slice.label) || ""));
+
+  const pill = isPills
+    ? fitPillRing({ labels, innerR, outerR, iconSize, fontSizes, scale: sizeScale, isOuterRing, otherRingCount })
+    : null;
+  const pillH = pill?.height || 0;
+  const midR = pill ? pill.radius : (innerR + outerR) * 0.5;
+
+  // Where each icon and name go. Every name of the ring has the same size.
+  const placed = (() => {
+    if (hideLabels) return labels.map(() => ({ radius: midR, fontSize: fontSizes[0], lines: [] as string[] }));
+    if (pill) return pill.names.map((name) => ({ ...name, radius: midR }));
+    return fitRing(
+      labels.map((text, idx) => ({
+        text,
+        shape: {
+          innerR,
+          // The mark of a slice that opens a fan or a folder sits along the outer edge.
+          outerR: outerR - (slices[idx].pushPast || slices[idx].action.type === "sub_wheel" ? 7 * sizeScale : 0),
+          midDeg: idx * step,
+          spanDeg: step - sectorGap,
+          padding: 3 * sizeScale,
+        },
+      })),
+      { iconSize, fontSizes, maxLines: 3 }
+    );
+  })();
 
   return (
     <g style={{ opacity: dimmed ? 0.36 : 1 }}>
@@ -133,32 +220,15 @@ export function renderStyledWheelRing(opts: {
         const isDragTarget =
           dragTargetIdx === idx && dragSourceIdx !== null && dragSourceIdx !== idx;
         const isSubWheel = slice.action.type === "sub_wheel";
-        const iconPos = polarToCartesian(cx, cy, midR, midDeg);
+        const spot = placed[idx];
+        const iconPos = polarToCartesian(cx, cy, spot.radius, midDeg);
         const pushDotPos =
           slice.pushPast || isSubWheel
             ? polarToCartesian(cx, cy, outerR - (skin === "floating_pills" ? 10 : 6), midDeg)
             : null;
-
-        const basePillW =
-          count <= 4 ? 86 : count <= 6 ? 80 : count <= 8 ? 72 : count <= 10 ? 62 : 54;
-        const basePillH = count <= 6 ? 46 : count <= 8 ? 42 : 36;
-        const pillW = Math.round(basePillW * sizeScale * (isOuterRing ? 0.86 : 1));
-        const pillH = Math.round(basePillH * sizeScale * (isOuterRing ? 0.84 : 1));
-
-        const sectorGap =
-          skin === "tactical_hud"
-            ? 4.4
-            : skin === "soft_aura"
-            ? 3.2
-            : skin === "compact_zen"
-            ? 2.4
-            : isOuterRing
-            ? 1.4
-            : 1.8;
-
-        const iconSize = Math.round(
-          (hideLabels ? 19 : isOuterRing ? 14 : 18) * sizeScale
-        );
+        const lit = isSelected || isDragTarget;
+        const appIcon =
+          slice.action.type === "open_target" ? safeIconSrc(slice.action.appIconDataUrl) : undefined;
 
         return (
           <g
@@ -186,18 +256,33 @@ export function renderStyledWheelRing(opts: {
                     opacity={0.75}
                   />
                 )}
-                <rect
-                  x={iconPos.x - (isSelected || isDragTarget ? pillW * 0.53 : pillW * 0.5)}
-                  y={iconPos.y - (isSelected || isDragTarget ? pillH * 0.53 : pillH * 0.5)}
-                  width={isSelected || isDragTarget ? pillW * 1.06 : pillW}
-                  height={isSelected || isDragTarget ? pillH * 1.06 : pillH}
-                  rx={Math.round(14 * sizeScale)}
-                  fill={isSelected || isDragTarget ? "var(--k-wheel-slice-hover)" : "var(--k-wheel-hub)"}
-                  stroke={isSelected || isDragTarget ? "var(--k-accent)" : "var(--k-line-strong)"}
-                  strokeWidth={isSelected || isDragTarget ? 1.6 : 1}
-                  strokeDasharray={isDragTarget ? "4 3" : undefined}
-                  className="transition-colors duration-75"
-                />
+                {/* Base of the folder dots: they stay readable on a light desktop. */}
+                {isSubWheel && (
+                  <rect
+                    x={iconPos.x - 12 * sizeScale}
+                    y={iconPos.y + pillH / 2 - 4 * sizeScale}
+                    width={24 * sizeScale}
+                    height={8 * sizeScale}
+                    rx={4 * sizeScale}
+                    fill="var(--k-wheel-hub)"
+                  />
+                )}
+                {/* The tint of the targeted pill goes over the same dark base as the others: the name
+                    stays readable on any desktop. */}
+                {(lit ? ["var(--k-wheel-hub)", "var(--k-wheel-slice-hover)"] : ["var(--k-wheel-hub)"]).map((fill) => (
+                  <rect
+                    key={fill}
+                    x={iconPos.x - (pill?.width || 0) / 2}
+                    y={iconPos.y - pillH / 2}
+                    width={pill?.width || 0}
+                    height={pillH}
+                    rx={PILL_CORNER * sizeScale}
+                    fill={fill}
+                    stroke={lit ? "var(--k-accent)" : "var(--k-line-strong)"}
+                    strokeWidth={lit ? 1.6 : 1}
+                    strokeDasharray={isDragTarget ? "4 3" : undefined}
+                  />
+                ))}
               </>
             ) : skin === "minimal_orbit" ? (
               <>
@@ -281,25 +366,23 @@ export function renderStyledWheelRing(opts: {
             )}
 
             {isSubWheel ? (
-              <g className="pointer-events-none">
-                {[-4.2, 0, 4.2].map((angOff, dotIdx) => {
-                  const pt = polarToCartesian(
-                    cx,
-                    cy,
-                    skin === "floating_pills" ? midR + pillH * 0.42 : outerR - 6,
-                    midDeg + angOff
-                  );
-                  return (
-                    <circle
-                      key={dotIdx}
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={dotIdx === 1 ? 2.4 : 1.75}
-                      fill={isSelected ? "var(--k-accent)" : "var(--k-fg)"}
-                      opacity={isSelected ? 1 : 0.72}
-                    />
-                  );
-                })}
+              <g className="pointer-events-none" data-folder-dots>
+                {(isPills
+                  ? folderDots(pillH, sizeScale).map((dot) => ({ x: iconPos.x + dot.x, y: iconPos.y + dot.y, r: dot.r }))
+                  : [-4.2, 0, 4.2].map((angOff) => ({
+                      ...polarToCartesian(cx, cy, outerR - 6, midDeg + angOff),
+                      r: angOff === 0 ? 2.4 : 1.75,
+                    }))
+                ).map((dot, dotIdx) => (
+                  <circle
+                    key={dotIdx}
+                    cx={dot.x}
+                    cy={dot.y}
+                    r={dot.r}
+                    fill={isSelected ? "var(--k-accent)" : "var(--k-fg)"}
+                    opacity={isSelected || isPills ? 1 : 0.72}
+                  />
+                ))}
               </g>
             ) : (
               pushDotPos &&
@@ -313,51 +396,29 @@ export function renderStyledWheelRing(opts: {
               )
             )}
 
-            <foreignObject
-              x={iconPos.x - 50 * sizeScale}
-              y={iconPos.y - 30 * sizeScale}
-              width={100 * sizeScale}
-              height={60 * sizeScale}
-              className="pointer-events-none"
-            >
-              <div className="w-full h-full flex flex-col items-center justify-center text-center">
-                {slice.action.type === "open_target" && safeIconSrc(slice.action.appIconDataUrl) ? (
+            <SliceContent
+              x={iconPos.x}
+              y={iconPos.y}
+              iconSize={iconSize}
+              icon={
+                appIcon ? (
                   <img
-                    src={safeIconSrc(slice.action.appIconDataUrl)}
+                    src={appIcon}
                     alt=""
-                    style={{ width: iconSize + 2, height: iconSize + 2 }}
+                    style={{ width: iconSize, height: iconSize }}
                     className="rounded-sm object-contain"
                   />
                 ) : (
-                  <div
-                    className={
-                      isSelected
-                        ? "text-[var(--k-accent)]"
-                        : isOuterRing
-                        ? "text-[var(--k-muted)]"
-                        : "text-[var(--k-fg)]"
-                    }
-                  >
-                    <KaonaIcon name={slice.icon} size={iconSize} />
-                  </div>
-                )}
-                {!hideLabels && (
-                  <span
-                    dir="auto"
-                    style={{ fontSize: `${Math.max(8, (isOuterRing ? 9.5 : 10.5) * sizeScale)}px` }}
-                    className={`mt-0.5 w-full px-0.5 text-center leading-[1.1] font-medium break-words line-clamp-2 ${
-                      isSelected
-                        ? "text-[var(--k-fg)]"
-                        : isOuterRing
-                        ? "text-[var(--k-dim)]"
-                        : "text-[var(--k-muted)]"
-                    }`}
-                  >
-                    {trText(locale, slice.label)}
-                  </span>
-                )}
-              </div>
-            </foreignObject>
+                  <KaonaIcon name={slice.icon} size={iconSize} />
+                )
+              }
+              lines={spot.lines}
+              fontSize={spot.fontSize}
+              iconClass={
+                isSelected ? "text-[var(--k-accent)]" : isOuterRing ? "text-[var(--k-muted)]" : "text-[var(--k-fg)]"
+              }
+              textClass={isSelected ? "text-[var(--k-fg)]" : "text-[var(--k-muted)]"}
+            />
           </g>
         );
       })}

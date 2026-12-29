@@ -1,5 +1,5 @@
 /**
- * Démo web de Kaona Wheel (build KAONA_WEB_EMBED=1, page hôte).
+ * Démo web de Kaolu Ring (build KAONA_WEB_EMBED=1, page hôte).
  *
  * Sur le bureau, le hook natif capture le raccourci, ouvre la roue et lui envoie les
  * mouvements du pointeur (overlay:open, overlay:mouseMove, overlay:triggerUp). Dans la page,
@@ -9,7 +9,7 @@
  * Seul effet au chargement : envelopper window.kaonaWheel (le pont du shim de la page hôte),
  * et seulement dans ce build ; le build de bureau n'en garde rien.
  */
-import type { TriggerBinding, WheelSlice } from "../types/wheel";
+import type { TriggerBinding, WheelSlice, KaonaAccountState } from "../types/wheel";
 
 export const IS_WEB_EMBED = import.meta.env.VITE_KAONA_WEB_EMBED === "1";
 
@@ -184,6 +184,7 @@ type BridgeLike = {
   startTriggerCapture: () => Promise<{ ok: boolean }>;
   stopTriggerCapture: () => Promise<{ ok: boolean }>;
   triggerTestOverlay: () => Promise<{ ok: boolean }>;
+  getKaonaAccountState?: () => Promise<KaonaAccountState>;
 };
 
 // Ouvre la roue dans la page, branchée par WebDemoLayer
@@ -228,6 +229,15 @@ export function withWebDemo<B extends BridgeLike>(base: B): B {
       }
       return base.triggerTestOverlay();
     },
+    // Pas de compte dans la page : la ligne « Compte Kaolu » des Paramètres n'y est pas
+    getKaonaAccountState: async () => ({
+      signedIn: false,
+      user: null,
+      autoSync: false,
+      syncing: false,
+      lastSyncAt: null,
+      cloudDisabled: true,
+    }),
   };
   return new Proxy(base, {
     get(target, prop, receiver) {

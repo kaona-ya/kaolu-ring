@@ -7,7 +7,7 @@
 // back from the notification area icon. A closed Studio has no taskbar button.
 // Linux: nothing to do.
 //
-// Every app.dock.hide()/show() of Kaona Wheel goes through this module, so the
+// Every app.dock.hide()/show() of Kaolu Ring goes through this module, so the
 // Studio, the tray and the settings never fight over it. The one other thing
 // that touches the Dock, setVisibleOnAllWorkspaces() on macOS, is told to skip
 // its process type switch while the Dock is hidden (allWorkspacesOptions in main.cjs).

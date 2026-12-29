@@ -55,7 +55,7 @@ function registerShelfIpc(ipcMain, deps) {
       if (valid.length === 0) return;
       event.sender.startDrag({ file: valid[0], files: valid, icon: deps.getDragIcon(valid[0]) });
     } catch (err) {
-      (deps.logError || console.error)("[Kaona Wheel] shelf:startDrag error:", err);
+      (deps.logError || console.error)("[Kaolu Ring] shelf:startDrag error:", err);
     }
   });
 }

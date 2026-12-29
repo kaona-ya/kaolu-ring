@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld("kaonaWheel", {
   snapTargetWindow: (mode) => ipcRenderer.invoke("window:snap", mode),
   pickScreenColor: (format, coords) => ipcRenderer.invoke("color:pick", format, coords),
 
-  // Logi Options+ & Kaona Speech Deep Integration
+  // Logi Options+ & Kaolu Voice Deep Integration
   inspectLogiOptions: () => ipcRenderer.invoke("logi:inspect"),
   applyLogiSync: () => ipcRenderer.invoke("logi:applySync"),
   emitLogiBindKey: (key, seconds) => ipcRenderer.invoke("logi:emitBindKey", { key, seconds }),
@@ -80,7 +80,7 @@ contextBridge.exposeInMainWorld("kaonaWheel", {
   runMacro: (macro) => ipcRenderer.invoke("macro:run", macro),
   stopMacro: () => ipcRenderer.invoke("macro:stop"),
 
-  // Installed Apps, Dialogs & Kaona Ecosystem Bridge
+  // Installed Apps, Dialogs & Kaolu Ecosystem Bridge
   listInstalledApps: (forceRefresh) => ipcRenderer.invoke("apps:listInstalled", forceRefresh),
   pickFileOrFolder: (mode) => ipcRenderer.invoke("dialog:pickPath", mode),
   getKaonaEcosystemApps: () => ipcRenderer.invoke("kaona:listEcosystem"),
@@ -135,7 +135,7 @@ contextBridge.exposeInMainWorld("kaonaWheel", {
   exportSingleProfile: (profileId) => ipcRenderer.invoke("profile:exportSingle", profileId),
   importSingleProfile: () => ipcRenderer.invoke("profile:importSingle"),
 
-  // Kaona ID Cloud Sync
+  // Kaolu Account Cloud Sync
   getKaonaAccountState: () => ipcRenderer.invoke("kaonaAccount:getState"),
   requestKaonaMagicLink: (email) => ipcRenderer.invoke("kaonaAccount:requestMagicLink", email),
   verifyKaonaMagicCode: (payload) => ipcRenderer.invoke("kaonaAccount:verifyCode", payload),
@@ -145,6 +145,8 @@ contextBridge.exposeInMainWorld("kaonaWheel", {
   signOutKaonaAccount: () => ipcRenderer.invoke("kaonaAccount:signOut"),
   syncKaonaCloudNow: () => ipcRenderer.invoke("kaonaAccount:syncNow"),
   grantKaonaSyncConsent: () => ipcRenderer.invoke("kaonaAccount:grantConsent"),
+  declineKaonaSyncConsent: () => ipcRenderer.invoke("kaonaAccount:declineConsent"),
+  answerKaonaFirstSync: (keep) => ipcRenderer.invoke("kaonaAccount:answerFirstSync", keep),
   refreshKaonaAccountRole: () => ipcRenderer.invoke("kaonaAccount:refreshRole"),
 
   // Event subscriptions (returning unsubscribe function)

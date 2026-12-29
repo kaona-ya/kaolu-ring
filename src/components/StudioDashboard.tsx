@@ -49,7 +49,7 @@ import {
   rippleTheme,
 } from "../core/kaonaKit";
 import { releaseNoteBullets } from "../core/releaseNotes";
-import { ta, type AccountTextKey } from "../core/i18nAccount";
+import { ta } from "../core/i18nAccount";
 import { KaonaIcon } from "../core/icons";
 import {
   applyDocumentLocale,
@@ -67,8 +67,12 @@ import {
   getSkinLabel,
   tp,
 } from "../core/i18nPanels";
-import { ST, fmt } from "../core/i18nStudio";
+import { ST, fmt, labelled } from "../core/i18nStudio";
+import { triggerName } from "../core/triggerName";
+import { StudioDialog } from "./StudioDialog";
+import { StudioErrorBoundary } from "./StudioErrorBoundary";
 import { ACCENT_CHOICES, applyAccentColor } from "../core/accentColor";
+import { useTextMetrics } from "../core/textMetrics";
 import { getRadii, polarToCartesian } from "../core/wheelGeometry";
 import {
   renderStyledWheelRing,
@@ -84,23 +88,21 @@ import { MiniToolsModal } from "./MiniToolsModal";
 import { OnboardingModal } from "./OnboardingModal";
 import GlassSelect from "./GlassSelect";
 import { KaonaToggle } from "./KaonaToggle";
+import { KaonaAccountQuestions, KaonaAccountSetting } from "./KaonaAccount";
 import { ProfileMiniWheel } from "./ProfileMiniWheel";
 import { LanguageFlag } from "./LanguageFlag";
 import { ThemeMock } from "./ThemeMock";
 import { PROFILE_TEMPLATES } from "../core/profileTemplates";
 import { ShortcutDialog } from "./ShortcutDialog";
+import { ConfigHistory } from "../core/configHistory";
 import { loadShortcuts, saveShortcuts, eventMatches, type ShortcutMap, type UserShortcut } from "../core/shortcuts";
 import { KaonaSoundSettings } from "./KaonaSoundSettings";
 import { useKaonaPill } from "../core/useKaonaKit";
 import { FloatPortal, KEY_SEPARATOR, KeyCaps, ShellTooltip, usePanelWidth, useSidebarCollapsed } from "./StudioShell";
 import { WindowResizeHandles } from "./WindowResizeHandles";
+import { APP_NAME, BRAND } from "../core/suiteNames";
 
-const BROWSER_SIGNIN_ERRORS: Record<NonNullable<KaonaAccountState["browserSignInError"]>, AccountTextKey> = {
-  unavailable: "errUnavailable",
-  rate_limited: "errRateLimited",
-  expired: "errExpired",
-  failed: "errFailed",
-};
+const PLATFORM_NAMES: Record<string, string> = { win32: "Windows", darwin: "macOS", linux: "Linux" };
 
 type StudioTabId = "wheel" | "macros" | "profiles" | "tools" | "settings";
 type SettingsSubTabId =
@@ -123,6 +125,7 @@ const THEMES: Array<{ id: KaonaThemeId; swatch: string; bgPreview: string }> = [
 ];
 
 export const StudioDashboard: React.FC = () => {
+  useTextMetrics();
   const [activeTab, setActiveTab] = useState<StudioTabId>("wheel");
   // User shortcuts: right-click on a tab or a button, listed in Settings.
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
@@ -210,8 +213,7 @@ export const StudioDashboard: React.FC = () => {
 
   // Undo / Redo history stack for Studio config edits
   const configRef = useRef<KaonaWheelConfig | null>(null);
-  const undoStackRef = useRef<KaonaWheelConfig[]>([]);
-  const redoStackRef = useRef<KaonaWheelConfig[]>([]);
+  const historyRef = useRef(new ConfigHistory<KaonaWheelConfig>());
   const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
     undo: 0,
     redo: 0,
@@ -290,7 +292,7 @@ export const StudioDashboard: React.FC = () => {
   const [bugSubmitting, setBugSubmitting] = useState(false);
   const [bugFeedback, setBugFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  // Kaona ID account & Automatic Profile/Skin Sync state
+  // Kaolu Account & Automatic Profile/Skin Sync state
   const [kaonaAccount, setKaonaAccount] = useState<KaonaAccountState>({
     signedIn: false,
     user: null,
@@ -298,21 +300,15 @@ export const StudioDashboard: React.FC = () => {
     syncing: false,
     lastSyncAt: null,
   });
-  const [kaonaEmail, setKaonaEmail] = useState("");
-  const [kaonaMagicCode, setKaonaMagicCode] = useState("");
-  const [kaonaCodeSent, setKaonaCodeSent] = useState(false);
-  const [kaonaAuthBusy, setKaonaAuthBusy] = useState(false);
-  const [kaonaBrowserBusy, setKaonaBrowserBusy] = useState(false);
-  const [kaonaAuthFeedback, setKaonaAuthFeedback] = useState<{ ok: boolean; msg: string } | null>(
-    null
-  );
+  // The Settings line asks for the open question of the sync (see KaonaAccount.tsx).
+  const [accountAsked, setAccountAsked] = useState(false);
 
   const locale = useMemo(
     () => resolveLocale(config?.settings.language, systemLocale),
     [config?.settings.language, systemLocale]
   );
 
-  // Kaona ID administrator (GET /v1/auth/me, read by the main process): the raw
+  // Kaolu Account administrator (GET /v1/auth/me, read by the main process): the raw
   // flag decides whether the preview toggle exists; the effective one, whether
   // the personal features (F14 preset, Logi Options+ / MX Master 3) are shown.
   const accountIsAdmin = Boolean(kaonaAccount.signedIn && kaonaAccount.user?.isAdmin === true);
@@ -348,7 +344,7 @@ export const StudioDashboard: React.FC = () => {
     localeRef.current = locale;
   }, [locale]);
 
-  // Opening Settings is a user action: the Kaona ID role is read now rather than
+  // Opening Settings is a user action: the Kaolu Account role is read now rather than
   // after the app has finished opening (one request per session).
   useEffect(() => {
     if (activeTab !== "settings" || !kaonaAccount.signedIn || !wheelBridge.refreshKaonaAccountRole) return;
@@ -393,18 +389,15 @@ export const StudioDashboard: React.FC = () => {
     setTimeout(() => setStatusToast(null), 2800);
   };
 
-  const persistNextConfig = (next: KaonaWheelConfig, skipHistory = false) => {
-    if (!skipHistory && configRef.current) {
-      undoStackRef.current = [
-        ...undoStackRef.current.slice(-29),
-        structuredClone(configRef.current),
-      ];
-      redoStackRef.current = [];
-      setHistoryCounts({
-        undo: undoStackRef.current.length,
-        redo: 0,
-      });
-    }
+  /** `previous`: the state the change starts from, when the page no longer holds it (import). */
+  const recordHistory = (previous: KaonaWheelConfig | null | undefined) => {
+    if (!previous) return;
+    historyRef.current.record(previous);
+    setHistoryCounts(historyRef.current.counts());
+  };
+
+  const persistNextConfig = (next: KaonaWheelConfig, skipHistory = false, previous = configRef.current) => {
+    if (!skipHistory) recordHistory(previous);
     configRef.current = next;
     setConfig(next);
     persistKaonaLocaleKey(next.settings.language || "auto");
@@ -415,26 +408,27 @@ export const StudioDashboard: React.FC = () => {
     wheelBridge.saveConfig(next);
   };
 
+  /** The automatic sync of the account; not a step of Undo. */
+  const setAutoSync = (on: boolean) => {
+    const current = configRef.current;
+    if (!current || (current.settings.kaonaCloudAutoSync !== false) === on) return;
+    persistNextConfig({ ...current, settings: { ...current.settings, kaonaCloudAutoSync: on } }, true);
+  };
+
   const undoConfigChange = () => {
-    const prevSnap = undoStackRef.current.pop();
-    if (!prevSnap || !configRef.current) return;
-    redoStackRef.current.push(structuredClone(configRef.current));
-    setHistoryCounts({
-      undo: undoStackRef.current.length,
-      redo: redoStackRef.current.length,
-    });
+    if (!configRef.current) return;
+    const prevSnap = historyRef.current.undo(configRef.current);
+    if (!prevSnap) return;
+    setHistoryCounts(historyRef.current.counts());
     persistNextConfig(prevSnap, true);
     showToast(ST(locale, "ui.00"));
   };
 
   const redoConfigChange = () => {
-    const nextSnap = redoStackRef.current.pop();
-    if (!nextSnap || !configRef.current) return;
-    undoStackRef.current.push(structuredClone(configRef.current));
-    setHistoryCounts({
-      undo: undoStackRef.current.length,
-      redo: redoStackRef.current.length,
-    });
+    if (!configRef.current) return;
+    const nextSnap = historyRef.current.redo(configRef.current);
+    if (!nextSnap) return;
+    setHistoryCounts(historyRef.current.counts());
     persistNextConfig(nextSnap, true);
     showToast(ST(locale, "ui.01"));
   };
@@ -447,12 +441,12 @@ export const StudioDashboard: React.FC = () => {
       if (!mod) return;
       const k = e.key.toLowerCase();
       if (k === "z" && !e.shiftKey) {
-        if (undoStackRef.current.length > 0) {
+        if (historyRef.current.counts().undo > 0) {
           e.preventDefault();
           undoConfigChange();
         }
       } else if (k === "y" || (k === "z" && e.shiftKey)) {
-        if (redoStackRef.current.length > 0) {
+        if (historyRef.current.counts().redo > 0) {
           e.preventDefault();
           redoConfigChange();
         }
@@ -572,14 +566,7 @@ export const StudioDashboard: React.FC = () => {
       wheelBridge.onEvent<MediaState>("media:updated", setMedia),
       wheelBridge.onEvent<MacroLiveState>("macro:state", setMacroLive),
       wheelBridge.onEvent<KaonaAccountState>("kaonaAccount:updated", (st) => {
-        if (st) {
-          setKaonaAccount(st);
-          if (st.signedIn) {
-            setKaonaAuthFeedback(null);
-            setKaonaCodeSent(false);
-            setKaonaMagicCode("");
-          }
-        }
+        if (st) setKaonaAccount(st);
       }),
       wheelBridge.onEvent<LogiSyncSummary>("logi:updated", (sync) => {
         if (sync) setLogiSync(sync);
@@ -589,7 +576,7 @@ export const StudioDashboard: React.FC = () => {
           setBindCountdown(msg.secondsLeft);
         } else {
           setBindCountdown(null);
-          showToast(`Touche ${msg.key} envoyée vers Logi Options+`);
+          showToast(fmt(ST(localeRef.current, "ui.keyToLogi"), msg.key));
         }
       }),
       wheelBridge.onEvent<string>("studio:navigate", (tab) => {
@@ -607,7 +594,7 @@ export const StudioDashboard: React.FC = () => {
       }),
       wheelBridge.onEvent<boolean>("win:maximizedChanged", setIsMaximized),
       wheelBridge.onEvent<boolean>("system:keepAwake", (awake) => {
-        showToast(awake ? "Keep-Awake ON" : "Keep-Awake OFF");
+        showToast(ST(localeRef.current, awake ? "ui.awakeOn" : "ui.awakeOff"));
       }),
       wheelBridge.onEvent<{ label: string }>("toast:notify", (toast) => {
         if (toast?.label) showToast(toast.label);
@@ -846,7 +833,7 @@ export const StudioDashboard: React.FC = () => {
         playKaonaSound("error");
         setBugFeedback({
           ok: false,
-          msg: `${t(locale, "bug.sentErr")}: ${res.error || "Relay"}`,
+          msg: labelled(locale, t(locale, "bug.sentErr"), res.error || "Relay"),
         });
       }
     } finally {
@@ -1030,11 +1017,11 @@ export const StudioDashboard: React.FC = () => {
     switch (val) {
       case "kaona_handsfree":
         tapAction = { type: "kaona_speech", mode: "handsfree" };
-        tapActionLabel = "Dictée Kaona Flow (Mains Libres · Ctrl+Win+Space)";
+        tapActionLabel = "Dictée Kaolu Voice (Mains Libres · Ctrl+Win+Space)";
         break;
       case "kaona_ptt":
         tapAction = { type: "kaona_speech", mode: "ptt" };
-        tapActionLabel = "Dictée Kaona Flow (PTT · RightCtrl)";
+        tapActionLabel = "Dictée Kaolu Voice (PTT · RightCtrl)";
         break;
       case "kaona_vision":
         tapAction = { type: "kaona_speech", mode: "vision_aware" };
@@ -1173,7 +1160,7 @@ export const StudioDashboard: React.FC = () => {
           },
         },
       });
-      showToast(`#2 → ${trigger.label}`);
+      showToast(labelled(locale, "2", triggerName(locale, trigger)));
       return;
     }
 
@@ -1181,7 +1168,7 @@ export const StudioDashboard: React.FC = () => {
       ...config,
       settings: { ...config.settings, trigger },
     });
-    showToast(trigger.label);
+    showToast(triggerName(locale, trigger));
   };
 
   const openVisualWindowPicker = async (
@@ -1284,7 +1271,7 @@ export const StudioDashboard: React.FC = () => {
         if (res.ok) {
           setConfig(res.config);
           setLogiSync(res.logiSync);
-          showToast("Logi Options+ & Kaona Flow synced!");
+          showToast(ST(locale, "ui.logiSynced"));
         }
       } finally {
         setSyncingLogi(false);
@@ -1569,7 +1556,7 @@ export const StudioDashboard: React.FC = () => {
     });
 
     persistNextConfig({ ...config, profiles: nextProfiles });
-    showToast(`« ${activeProfile.name} » mis à jour`);
+    showToast(fmt(ST(locale, "ui.profileUpdated"), activeProfile.name));
   };
 
   // Short reminder of the main trigger beside "Test Wheel" (middle click or a key chord).
@@ -1661,7 +1648,7 @@ export const StudioDashboard: React.FC = () => {
     : currentRingMode === "paged_single" && effectiveEditingRing === 2 && previewRing2.length > 0
     ? previewRing2
     : activeProfile.ring1;
-  const previewRadii = getRadii(0.78, hasPreviewOuterRing, currentSkin);
+  const previewRadii = getRadii(0.78, hasPreviewOuterRing, currentSkin, previewPrimarySlices.length);
   const previewOuterR = hasPreviewOuterRing ? previewRadii.ring2Outer : previewRadii.ring1Outer;
   // The frame hugs the wheel (plus room for the compass labels), so the wheel fills the space in every ring mode.
   const previewSize = Math.round((previewOuterR + 38) * 2);
@@ -1673,6 +1660,12 @@ export const StudioDashboard: React.FC = () => {
     { label: ST(locale, "studio.dirDown"), deg: 180 },
     { label: ST(locale, "studio.dirLeft"), deg: 270 },
   ];
+  // Extra room on both sides so the left and right names stay inside the card (9 px text, 14 px off the wheel).
+  const previewSideRoom = Math.max(
+    0,
+    Math.ceil(Math.max(cardinalBadges[1].label.length, cardinalBadges[3].label.length) * 6.6 - 24)
+  );
+  const previewRatio = (previewSize + previewSideRoom * 2) / previewSize;
 
   const isMouseButtonUsedAsTrigger = (btn: RemappableMouseButton): boolean => {
     const t1 = config.settings.trigger;
@@ -1723,9 +1716,11 @@ export const StudioDashboard: React.FC = () => {
               <KaonaIcon name="Mouse" size={13.5} className="text-[var(--k-accent)] shrink-0" />
               <span>{tp(locale, "mouseRemap.title")}</span>
             </div>
-            {!compact && mouseRemapOpen && (
+            {!compact && (
               <p className="text-[11px] text-[var(--k-dim)] mt-0.5">
-                {isGlobal
+                {!mouseRemapOpen
+                  ? ST(locale, "ui.mouseHint")
+                  : isGlobal
                   ? tp(locale, "mouseRemap.globalSubtitle")
                   : tp(locale, "mouseRemap.subtitle")}
               </p>
@@ -1736,9 +1731,10 @@ export const StudioDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => setMouseRemapOpen((v) => !v)}
-              className="k-aura k-aura--ghost k-aura--sm k-aura--icon"
+              className="k-liquid k-liquid--sm"
               aria-expanded={mouseRemapOpen}
             >
+              <span className="k-lab">{ST(locale, "ui.customize")}</span>
               <KaonaIcon name={mouseRemapOpen ? "ChevronUp" : "ChevronDown"} size={14} />
             </button>
           )}
@@ -1753,7 +1749,7 @@ export const StudioDashboard: React.FC = () => {
                   const res = await wheelBridge.applyLogiSync();
                   if (res.ok && res.config) {
                     setConfig(res.config);
-                    showToast("Logi Options+ Sync OK");
+                    showToast(ST(locale, "ui.logiSynced"));
                   }
                 } finally {
                   setSyncingLogi(false);
@@ -1767,7 +1763,7 @@ export const StudioDashboard: React.FC = () => {
           )}
         </div>
 
-        <div className={`space-y-1.5${!compact && !mouseRemapOpen ? " hidden" : ""}`}>
+        <div className="space-y-1.5" hidden={!compact && !mouseRemapOpen}>
           {buttons.map((b) => {
             const usedAsTrigger = isMouseButtonUsedAsTrigger(b.id);
             const curAct = prof.mouseButtons?.[b.id];
@@ -1819,7 +1815,7 @@ export const StudioDashboard: React.FC = () => {
                     size={12.5}
                     className="text-[var(--k-accent)] shrink-0"
                   />
-                  <span className="text-[11.5px] font-medium text-[var(--k-fg)] truncate">
+                  <span className="text-xs font-medium text-[var(--k-fg)] truncate">
                     {tp(locale, b.labelKey)}
                   </span>
                 </div>
@@ -1902,7 +1898,7 @@ export const StudioDashboard: React.FC = () => {
                           isRecording ? null : { profileId: prof.id, button: b.id }
                         )
                       }
-                      className={`h-8 px-2 rounded-[9px] border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer shrink-0 transition ${
+                      className={`px-2 rounded-[9px] border text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 transition h-8 ${
                         isRecording
                           ? "bg-amber-500/20 border-amber-400 text-[var(--k-warn)] animate-pulse"
                           : "bg-[var(--k-surface)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)] hover:text-[var(--k-fg)]"
@@ -1968,7 +1964,7 @@ export const StudioDashboard: React.FC = () => {
           <label className="block text-[11px] text-[var(--k-dim)]">
             {t(locale, "bug.details")}
           </label>
-          <span className="text-[10px] font-mono text-[var(--k-dim)]">
+          <span className="text-[11px] font-mono text-[var(--k-dim)]">
             {bugMessage.trim().length} / 2000
           </span>
         </div>
@@ -1992,7 +1988,7 @@ export const StudioDashboard: React.FC = () => {
           value={bugContact}
           onChange={(e) => setBugContact(e.target.value)}
           placeholder={t(locale, "bug.contactPlaceholder")}
-          className="w-full h-9 px-3 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none focus:border-[var(--k-accent)]"
+          className="w-full px-3 rounded-[9px] bg-[var(--k-panel)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] focus:outline-none focus:border-[var(--k-accent)] h-8"
         />
       </div>
 
@@ -2059,7 +2055,7 @@ export const StudioDashboard: React.FC = () => {
       {/* ─── SIDEBAR: brand, test button, sections, then the quick controls at the bottom ─── */}
       <aside
         className="kaona__side"
-        aria-label="Kaona Wheel"
+        aria-label={APP_NAME}
         onContextMenu={(e) => {
           const el = (e.target as HTMLElement).closest<HTMLElement>("[data-shortcut-id]");
           if (!el) return;
@@ -2073,7 +2069,7 @@ export const StudioDashboard: React.FC = () => {
         <div className="kg-brand kg-brand--side app-drag-region">
           <img src="./kaona-wheel-icon.png" alt="" className="kg-brand__icon" />
           <span className="kg-brand__name">
-            Kaona <span className="brand__light">Wheel</span>
+            {BRAND} <span className="brand__light">Ring</span>
           </span>
         </div>
 
@@ -2096,7 +2092,7 @@ export const StudioDashboard: React.FC = () => {
             const active = activeTab === item.id;
             const count =
               item.id === "profiles"
-                ? config.profiles.length
+                ? installedApps && visibleAppProfiles.length // Unknown until the apps of this PC are read.
                 : item.id === "macros"
                 ? config.macros.length
                 : null;
@@ -2268,7 +2264,7 @@ export const StudioDashboard: React.FC = () => {
             <div className="kg-brand kg-brand--head">
               <img src="./kaona-wheel-icon.png" alt="" className="kg-brand__icon" />
               <span className="kg-brand__name">
-                Kaona <span className="brand__light">Wheel</span>
+                {BRAND} <span className="brand__light">Ring</span>
               </span>
             </div>
           )}
@@ -2297,6 +2293,7 @@ export const StudioDashboard: React.FC = () => {
           </div>
         </header>
         <div className="kaona__content">
+          <StudioErrorBoundary locale={locale} resetKey={`${activeTab}/${settingsCategory}`}>
           {/* ═══════════ TAB 1: ROUE & GESTES ═══════════ */}
           {activeTab === "wheel" && (
             <div className="kg-wheel">
@@ -2455,7 +2452,7 @@ export const StudioDashboard: React.FC = () => {
                           }}
                           role="radio"
                           aria-checked={active}
-                          title={shortLbl}
+                          title={ST(locale, `ring.${rm.id}.desc`)}
                         >
                           <KaonaIcon name={rm.icon} size={12} />
                           <span className="k-lab">{shortLbl}</span>
@@ -2463,6 +2460,9 @@ export const StudioDashboard: React.FC = () => {
                       );
                     })}
                   </div>
+                  <p className="text-[11px] leading-snug text-center text-[var(--k-dim)]">
+                    {ST(locale, `ring.${currentRingMode}.desc`)}
+                  </p>
 
                   {/* Nested Sub-Wheel Folder Breadcrumb Bar */}
                   {isInsideSubWheel && (
@@ -2516,9 +2516,12 @@ export const StudioDashboard: React.FC = () => {
                   )}
 
                   {/* Interactive Zero-Crop SVG Wheel Preview (live skinned renderer with direct drag-swap) */}
-                  <div className="w-full max-w-[500px] aspect-square mx-auto flex items-center justify-center">
+                  <div
+                    className="w-full mx-auto flex items-center justify-center"
+                    style={{ maxWidth: Math.round(500 * previewRatio), aspectRatio: previewRatio }}
+                  >
                     <svg
-                      viewBox={`0 0 ${previewSize} ${previewSize}`}
+                      viewBox={`${-previewSideRoom} 0 ${previewSize + previewSideRoom * 2} ${previewSize}`}
                       className="w-full h-full overflow-visible select-none"
                     >
                       {currentSkin !== "floating_pills" && (
@@ -2536,7 +2539,7 @@ export const StudioDashboard: React.FC = () => {
                         const pt = polarToCartesian(
                           previewHalf,
                           previewHalf,
-                          previewOuterR + 22,
+                          previewOuterR + (cb.deg % 180 === 0 ? 20 : 14),
                           cb.deg
                         );
                         return (
@@ -2544,12 +2547,11 @@ export const StudioDashboard: React.FC = () => {
                             key={cb.label}
                             x={pt.x}
                             y={pt.y}
-                            textAnchor="middle"
+                            textAnchor={cb.deg === 90 ? "start" : cb.deg === 270 ? "end" : "middle"}
                             dominantBaseline="central"
+                            direction="ltr"
                             fill="var(--k-dim)"
                             fontSize="9"
-                            fontFamily="ui-monospace, SFMono-Regular, Consolas, monospace"
-                            letterSpacing="0.06em"
                           >
                             {cb.label}
                           </text>
@@ -2573,6 +2575,7 @@ export const StudioDashboard: React.FC = () => {
                           skin: currentSkin,
                           locale,
                           isOuterRing: false,
+                          otherRingCount: hasPreviewOuterRing ? previewRing2.length : 0,
                           sizeScale: 0.78,
                           selectedIdx:
                             !isInsideSubWheel &&
@@ -2653,6 +2656,7 @@ export const StudioDashboard: React.FC = () => {
                           skin: currentSkin,
                           locale,
                           isOuterRing: true,
+                          otherRingCount: previewPrimarySlices.length,
                           sizeScale: 0.78,
                           selectedIdx: effectiveEditingRing === 2 ? safeSliceIdx : -1,
                           dragSourceIdx: svgDragSource?.ring === 2 ? svgDragSource.idx : -1,
@@ -2746,19 +2750,19 @@ export const StudioDashboard: React.FC = () => {
                               </>
                             )}
                           {isInsideSubWheel ? (
-                            <span className="relative z-10 text-[8px] text-[var(--k-accent)] font-mono uppercase truncate max-w-[68px]">
+                            <span className="relative z-10 text-[11px] text-[var(--k-accent)] font-medium truncate max-w-[82px]">
                               {tp(locale, "wheel.backToParent")}
                             </span>
                           ) : activeProfile.id !== "global" && !activeProfile.isDefault ? (
-                            <span className="relative z-10 text-[8px] text-[var(--k-muted)] font-medium truncate max-w-[66px]">
+                            <span className="relative z-10 text-[11px] text-[var(--k-muted)] font-medium truncate max-w-[82px]">
                               {shortProfileLabel(trText(locale, activeProfile.name))}
                             </span>
                           ) : (
                             <span className="relative z-10 h-2.5" aria-hidden="true" />
                           )}
-                          <span className="relative z-10 text-[9.5px] font-semibold text-[var(--k-fg)] truncate max-w-[78px]">
+                          <span dir="auto" className="kw-hub-name is-preview relative z-10">
                             {trText(locale, currentSlice?.label) ||
-                              (media.hasSession && media.title ? media.title : "Kaona Hub")}
+                              (media.hasSession && media.title ? media.title : `${BRAND} Hub`)}
                           </span>
                           <div className="relative z-10 flex items-center justify-center gap-1 text-[var(--k-accent)]">
                             <KaonaIcon name="SkipBack" size={8} className="text-[var(--k-dim)]" />
@@ -2774,14 +2778,14 @@ export const StudioDashboard: React.FC = () => {
                 <div className="kg-wheel-grid">
                   <div className="k-card p-4 space-y-3">
                   {/* Quick Visual Skin Selector (6 Skins in 1 Click — 15 Languages) */}
-                  <div className="space-y-1.5 pt-1 border-t border-[var(--k-line)]">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[11px] text-[var(--k-dim)]">
                       <span>{tp(locale, "studio.wheelSkinLabel")}</span>
-                      <span className="font-mono text-[10px] text-[var(--k-accent)]">
+                      <span className="font-mono text-[11px] text-[var(--k-accent)]">
                         {getSkinLabel(locale, currentSkin)}
                       </span>
                     </div>
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-1.5">
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1.5">
                       {WHEEL_SKINS.map((sk) => {
                         const active = currentSkin === sk.id;
                         const skLbl = getSkinLabel(locale, sk.id);
@@ -2795,12 +2799,12 @@ export const StudioDashboard: React.FC = () => {
                                 settings: { ...config.settings, wheelSkin: sk.id },
                               })
                             }
-                            className={`px-2 py-1.5 rounded-lg border text-[10.5px] font-medium flex items-center gap-1.5 cursor-pointer transition ${
+                            className={`px-2 rounded-[9px] border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition h-8 ${
                               active
                                 ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                                 : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
                             }`}
-                            title={skLbl}
+                            title={`${skLbl} · ${ST(locale, `skin.${sk.id}.desc`)}`}
                           >
                             <KaonaIcon
                               name={sk.icon}
@@ -2812,12 +2816,15 @@ export const StudioDashboard: React.FC = () => {
                         );
                       })}
                     </div>
+                    <p className="text-[11px] leading-snug text-[var(--k-dim)]">
+                      {ST(locale, `skin.${currentSkin}.desc`)}
+                    </p>
                   </div>
 
                   {/* Non-Destructive Tile Count Presets (4 · 6 · 8 · 10 · 12) + Fine Step */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--k-line)]">
                     <span className="text-xs text-[var(--k-muted)]">
-                      {tp(locale, "studio.tilesCountLabel")} :{" "}
+                      {labelled(locale, tp(locale, "studio.tilesCountLabel"))}{" "}
                       <strong className="text-[var(--k-fg)]">{effectiveRingSlices.length}</strong>
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2859,7 +2866,7 @@ export const StudioDashboard: React.FC = () => {
 
                   {/* Drag-Swap Hint + Copy / Paste Tile Toolbar */}
                   <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
-                    <span className="text-[10.5px] text-[var(--k-dim)] truncate">
+                    <span className="text-[11px] text-[var(--k-dim)]">
                       {tp(locale, "wheel.swapHint")}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2904,7 +2911,36 @@ export const StudioDashboard: React.FC = () => {
                   </div>
                   <div className="k-card p-3">
                   {/* Drag-and-Drop Swappable Slice List */}
-                  <div className="space-y-1 max-h-52 overflow-y-auto pr-1">
+                  <div
+                    className="space-y-1 max-h-52 overflow-y-auto pr-1"
+                    role="listbox"
+                    aria-label={t(locale, "tab.wheel")}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget && (e.target as HTMLElement).getAttribute("role") !== "option") return;
+                      const last = effectiveRingSlices.length - 1;
+                      const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+                      let next = step ? safeSliceIdx + step : e.key === "Home" ? 0 : e.key === "End" ? last : -1;
+                      const current = effectiveRingSlices[safeSliceIdx];
+                      if (e.key === "Enter" && current?.action.type === "sub_wheel") {
+                        e.preventDefault();
+                        setSubWheelPath([...resolvedSubWheel.validIds, current.id]);
+                        setSelectedSliceIdx(0);
+                        return;
+                      }
+                      if (!step && next < 0) return;
+                      e.preventDefault();
+                      next = Math.max(0, Math.min(last, next));
+                      if (next === safeSliceIdx) return;
+                      // Alt + arrow moves the slice, as dragging it does.
+                      if (step && e.altKey) {
+                        const copy = [...effectiveRingSlices];
+                        [copy[safeSliceIdx], copy[next]] = [copy[next], copy[safeSliceIdx]];
+                        updateActiveRingSlices(copy);
+                      }
+                      setSelectedSliceIdx(next);
+                      (e.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+                    }}
+                  >
                     {effectiveRingSlices.map((sl, idx) => {
                       const active = idx === safeSliceIdx;
                       const isDropTarget =
@@ -2915,6 +2951,9 @@ export const StudioDashboard: React.FC = () => {
                       return (
                         <div
                           key={sl.id}
+                          role="option"
+                          aria-selected={active}
+                          tabIndex={active ? 0 : -1}
                           draggable
                           onDragStart={() => setDragSliceIdx(idx)}
                           onDragOver={(e) => {
@@ -2955,7 +2994,7 @@ export const StudioDashboard: React.FC = () => {
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="font-mono text-[10px] text-[var(--k-dim)] w-4">
+                            <span className="font-mono text-[11px] text-[var(--k-dim)] w-4">
                               {idx + 1}
                             </span>
                             <KaonaIcon
@@ -2984,7 +3023,7 @@ export const StudioDashboard: React.FC = () => {
                             )}
                             {sl.pushPast && (
                               <span className="kg-meta shrink-0">
-                                {sl.pushPast.mode === "arc_slider" ? "Arc" : "Sub-Fan"}
+                                {sl.pushPast.mode === "arc_slider" ? ST(locale, "ui.slider") : ST(locale, "ui.submenu")}
                               </span>
                             )}
                           </div>
@@ -3078,13 +3117,17 @@ export const StudioDashboard: React.FC = () => {
                         confirmWork(e.currentTarget, async () => {
                           const res = await wheelBridge.importSingleProfile();
                           if (res.ok && res.config) {
-                            persistNextConfig({
-                              ...res.config,
-                              settings: { ...res.config.settings, appProfilesEnabled: true },
-                            });
+                            persistNextConfig(
+                              {
+                                ...res.config,
+                                settings: { ...res.config.settings, appProfilesEnabled: true },
+                              },
+                              false,
+                              res.previousConfig
+                            );
                             if (res.profile) {
                               setSelectedProfileId(res.profile.id);
-                              showToast(`Import : ${res.profile.name}`);
+                              showToast(labelled(locale, tp(locale, "studio.importSingleProfile"), res.profile.name));
                             } else {
                               showToast("OK");
                             }
@@ -3208,7 +3251,7 @@ export const StudioDashboard: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openVisualWindowPicker({ mode: "append", profileId: prof.id })}
-                                className="text-[10.5px] text-[var(--k-accent)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                className="text-[11px] text-[var(--k-accent)] hover:underline inline-flex items-center gap-1 cursor-pointer h-6"
                               >
                                 <KaonaIcon name="AppWindow" size={11} />
                                 <span>+ {tp(locale, "studio.targetOpenWindow")}</span>
@@ -3264,7 +3307,7 @@ export const StudioDashboard: React.FC = () => {
                                 confirmWork(e.currentTarget, async () => {
                                   const res = await wheelBridge.exportSingleProfile(prof.id);
                                   if (res.ok) {
-                                    showToast(`${tp(locale, "studio.exportSingleProfile")} : ${prof.name}`);
+                                    showToast(labelled(locale, tp(locale, "studio.exportSingleProfile"), prof.name));
                                   } else if (res.error) {
                                     showToast(res.error);
                                   }
@@ -3306,12 +3349,12 @@ export const StudioDashboard: React.FC = () => {
                       return (
                         <div
                           key={tpl.id}
-                          className="k-card p-3 flex items-center gap-3"
+                          className="k-card p-3 flex items-center gap-2.5"
                         >
                           <ProfileMiniWheel icons={tpl.ring1.map((sl) => sl.icon)} />
                           <div className="min-w-0 flex-1 space-y-1.5">
-                            <div className="text-xs font-semibold text-[var(--k-fg)] truncate">{tpl.name}</div>
-                            <div className="text-[10.5px] text-[var(--k-dim)] truncate" dir="auto">
+                            <div className="text-xs font-semibold text-[var(--k-fg)] line-clamp-2">{tpl.name}</div>
+                            <div className="text-[11px] text-[var(--k-dim)] truncate" dir="auto">
                               {ST(locale, `profiles.tpl.${tpl.id}`)}
                             </div>
                             <button
@@ -3469,8 +3512,7 @@ export const StudioDashboard: React.FC = () => {
                       </div>
                       <span className="kg-badge kg-badge--tint">
                         <i className="kg-badge__dot" aria-hidden="true" />
-                        {t(locale, "settings.langDetected")} : {getLocaleNativeName(locale)} (
-                        {locale.toUpperCase()})
+                        {labelled(locale, t(locale, "settings.langDetected"), `${getLocaleNativeName(locale)} (${locale.toUpperCase()})`)}
                       </span>
                     </div>
 
@@ -3498,95 +3540,11 @@ export const StudioDashboard: React.FC = () => {
                             }`}
                           >
                             <LanguageFlag id={lang.id} />
-                            <span className="text-xs font-medium leading-tight flex-1 min-w-0 truncate">
+                            <span className="text-xs font-medium leading-tight flex-1 min-w-0 line-clamp-2">
                               {lang.id === "auto"
                                 ? t(locale, "settings.langAutoLabel")
                                 : lang.nativeName}
                             </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* 6 Wheel Skins + 3 Ring Architectures Card */}
-                  <div className="k-card p-5 space-y-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-[var(--k-fg)] flex items-center gap-2">
-                        <KaonaIcon name="Disc" size={15} className="text-[var(--k-accent)]" />
-                        <span>{tp(locale, "studio.wheelSkinLabel")}</span>
-                      </h3>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {WHEEL_RING_MODES.map((rm) => {
-                        const active = currentRingMode === rm.id;
-                        return (
-                          <button
-                            key={rm.id}
-                            type="button"
-                            onClick={() =>
-                              persistNextConfig({
-                                ...config,
-                                settings: { ...config.settings, wheelRingMode: rm.id },
-                              })
-                            }
-                            className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                              active
-                                ? "bg-[var(--kg-tint-soft)] border-transparent"
-                                : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)]"
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <KaonaIcon
-                                name={rm.icon}
-                                size={14}
-                                className="text-[var(--k-accent)] shrink-0"
-                              />
-                              <span className="text-xs font-semibold text-[var(--k-fg)] truncate">
-                                {getRingModeLabel(locale, rm.id)}
-                              </span>
-                            </div>
-                            <div className="text-[10.5px] text-[var(--k-dim)] mt-1 line-clamp-2">
-                              {ST(locale, `ring.${rm.id}.desc`)}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
-                      {WHEEL_SKINS.map((sk) => {
-                        const active = currentSkin === sk.id;
-                        return (
-                          <button
-                            key={sk.id}
-                            type="button"
-                            onClick={() =>
-                              persistNextConfig({
-                                ...config,
-                                settings: { ...config.settings, wheelSkin: sk.id },
-                              })
-                            }
-                            className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                              active
-                                ? "bg-[var(--kg-tint-soft)] border-transparent"
-                                : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)]"
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <KaonaIcon
-                                name={sk.icon}
-                                size={14}
-                                className="text-[var(--k-accent)] shrink-0"
-                              />
-                              <span className="text-xs font-semibold text-[var(--k-fg)] truncate">
-                                {getSkinLabel(locale, sk.id)}
-                              </span>
-                            </div>
-                            <div className="text-[10.5px] text-[var(--k-dim)] mt-1 truncate">
-                              {ST(locale, `skin.${sk.id}.desc`)}
-                            </div>
                           </button>
                         );
                       })}
@@ -3704,6 +3662,7 @@ export const StudioDashboard: React.FC = () => {
                           type="range"
                           min={80}
                           max={125}
+                          aria-label={t(locale, "settings.wheelScale")}
                           value={Math.round((config.settings.wheelScale || 1) * 100)}
                           onChange={(e) =>
                             persistNextConfig({
@@ -3725,7 +3684,7 @@ export const StudioDashboard: React.FC = () => {
                             {config.settings.ring1DwellMs ?? 185} ms
                           </span>
                         </div>
-                        <p className="text-[10.5px] text-[var(--k-dim)]">
+                        <p className="text-[11px] text-[var(--k-dim)]">
                           {t(locale, "settings.ring1DwellDesc")}
                         </p>
                         <input
@@ -3733,6 +3692,7 @@ export const StudioDashboard: React.FC = () => {
                           min={110}
                           max={340}
                           step={15}
+                          aria-label={t(locale, "settings.ring1Dwell")}
                           value={config.settings.ring1DwellMs ?? 185}
                           onChange={(e) =>
                             persistNextConfig({
@@ -3764,6 +3724,7 @@ export const StudioDashboard: React.FC = () => {
                             windows: t(locale, "settings.sounds.group.windows"),
                           },
                         }}
+                        langue={locale}
                         onMasterChange={(on) => {
                           const cur = configRef.current;
                           if (!cur || (cur.settings.soundHaptics !== false) === on) return;
@@ -3783,6 +3744,7 @@ export const StudioDashboard: React.FC = () => {
                           min={5}
                           max={100}
                           step={5}
+                          aria-label={t(locale, "settings.soundVolume")}
                           value={Math.round((config.settings.soundVolume ?? 0.35) * 100)}
                           onChange={(e) =>
                             persistNextConfig({
@@ -3798,8 +3760,8 @@ export const StudioDashboard: React.FC = () => {
                       </div>
 
                       <div className="flex items-center justify-between gap-2 pt-1">
-                        <span className="text-xs text-[var(--k-dim)]">Eyedropper Format</span>
-                        <div className="k-seg" role="radiogroup" aria-label="Eyedropper Format">
+                        <span className="text-xs text-[var(--k-dim)]">{ST(locale, "set.pickerFormat")}</span>
+                        <div className="k-seg" role="radiogroup" aria-label={ST(locale, "set.pickerFormat")}>
                           <span className="k-seg__th" />
                           {(["HEX", "RGB", "OKLCH"] as const).map((fmt) => (
                             <button
@@ -3845,7 +3807,7 @@ export const StudioDashboard: React.FC = () => {
                               {ST(locale, "ui.09")}
                             </span>
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)] mt-1 leading-snug">
+                          <div className="text-[11px] text-[var(--k-dim)] mt-1 leading-snug">
                             {ST(locale, "ui.10")}
                           </div>
                         </div>
@@ -3867,9 +3829,9 @@ export const StudioDashboard: React.FC = () => {
                         <div>
                           <div className="text-xs font-semibold text-[var(--k-fg)] flex items-center gap-1.5">
                             <KaonaIcon name="FolderPlus" size={13} className="text-[var(--k-accent)] shrink-0" />
-                            <span>Drop2Wheel</span>
+                            <span>{ST(locale, "set.dropWheel")}</span>
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)] mt-1 leading-snug">
+                          <div className="text-[11px] text-[var(--k-dim)] mt-1 leading-snug">
                             {ST(locale, "ui.11")}
                           </div>
                         </div>
@@ -3895,7 +3857,7 @@ export const StudioDashboard: React.FC = () => {
                               {ST(locale, "ui.12")}
                             </span>
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)] mt-1 leading-snug">
+                          <div className="text-[11px] text-[var(--k-dim)] mt-1 leading-snug">
                             {ST(locale, "ui.13")}
                           </div>
                         </div>
@@ -3929,16 +3891,15 @@ export const StudioDashboard: React.FC = () => {
                           <span>{t(locale, "settings.triggerTitle")}</span>
                         </h3>
                         <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                          <span>#1 : </span>
-                          <code className="text-[var(--k-accent)]">
-                            {config.settings.trigger.label}
-                          </code>
+                          <span className="text-[var(--k-accent)]">
+                            {triggerName(locale, config.settings.trigger)}
+                          </span>
                           {config.settings.secondaryTrigger?.enabled && (
                             <>
-                              <span> · #2 : </span>
-                              <code className="text-[var(--k-accent)]">
-                                {config.settings.secondaryTrigger.label}
-                              </code>
+                              {" · "}
+                              <span className="text-[var(--k-accent)]">
+                                {triggerName(locale, config.settings.secondaryTrigger)}
+                              </span>
                             </>
                           )}
                           {showPersonal && logiSync?.foundLogiOptions && " · Logi Options+ Ready"}
@@ -3987,7 +3948,7 @@ export const StudioDashboard: React.FC = () => {
                               void beginTriggerCapture(1);
                             }
                           }}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                          className={`px-3.5 rounded-[9px] text-xs font-medium cursor-pointer h-8 inline-flex items-center justify-center ${
                             capturingSlot === 1
                               ? "bg-amber-500/20 border border-amber-400 text-[var(--k-warn)] animate-pulse"
                               : "k-btn-accent"
@@ -4003,7 +3964,7 @@ export const StudioDashboard: React.FC = () => {
                     {captureIssue && (
                       <div
                         role="alert"
-                        className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/40 text-[11.5px] text-[var(--k-fg)] flex flex-wrap items-center justify-between gap-2.5"
+                        className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/40 text-xs text-[var(--k-fg)] flex flex-wrap items-center justify-between gap-2.5"
                       >
                         <span className="flex items-start gap-2 min-w-0 flex-1">
                           <KaonaIcon name="Shield" size={13} className="text-[var(--k-warn)] shrink-0 mt-0.5" />
@@ -4112,10 +4073,10 @@ export const StudioDashboard: React.FC = () => {
                         }`}
                       >
                         <div className="text-xs font-semibold text-[var(--k-fg)]">
-                          Side Button (`Mouse5` / `Mouse4`)
+                          {ST(locale, "set.sideButton")}
                         </div>
                         <div className="text-[11px] text-[var(--k-dim)] mt-0.5">
-                          Standard Forward/Back side button
+                          {ST(locale, "set.sideButtonSub")}
                         </div>
                       </button>
                     </div>
@@ -4157,7 +4118,7 @@ export const StudioDashboard: React.FC = () => {
                             </div>
                             <div className="text-[11px] text-[var(--k-dim)]">
                               {config.settings.secondaryTrigger?.enabled
-                                ? `${ST(locale, "ui.19")} ${config.settings.secondaryTrigger.label}`
+                                ? triggerName(locale, config.settings.secondaryTrigger)
                                 : ST(locale, "ui.20")}
                             </div>
                           </div>
@@ -4174,14 +4135,14 @@ export const StudioDashboard: React.FC = () => {
                                 void beginTriggerCapture(2);
                               }
                             }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer ${
+                            className={`px-3 rounded-[9px] text-xs font-medium cursor-pointer h-8 inline-flex items-center justify-center ${
                               capturingSlot === 2
                                 ? "bg-amber-500/20 border border-amber-400 text-[var(--k-warn)] animate-pulse"
                                 : "bg-[var(--k-surface)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line-strong)] text-[var(--k-fg)]"
                             }`}
                           >
                             {capturingSlot === 2
-                              ? `#2 · ${ts(locale, "capture.pressing")}`
+                              ? ts(locale, "capture.pressing")
                               : ST(locale, "ui.21")}
                           </button>
                         )}
@@ -4191,9 +4152,9 @@ export const StudioDashboard: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-1.5">
                           {(
                             [
-                              { id: "mouse5", label: "Mouse 5" },
-                              { id: "mouse4", label: "Mouse 4" },
-                              { id: "middle", label: "Middle Click" },
+                              { id: "mouse5", label: ts(locale, "capture.mouse5") },
+                              { id: "mouse4", label: ts(locale, "capture.mouse4") },
+                              { id: "middle", label: ts(locale, "capture.middle") },
                               { id: "alt_space", label: isMac ? "Option + Space" : "Alt + Space" },
                               { id: "f14_gesture", label: "F14" },
                               { id: "ctrl_alt_tab", label: "Ctrl+Alt+Tab" },
@@ -4225,11 +4186,11 @@ export const StudioDashboard: React.FC = () => {
                           className="w-full"
                         >
                           <option value="kaona_handsfree">
-                            Kaona Flow — Hands-Free (Ctrl+Win+Space)
+                            {ST(locale, "flow.hands")}
                           </option>
-                          <option value="kaona_ptt">Kaona Flow — PTT (RightCtrl)</option>
-                          <option value="kaona_vision">Kaona Flow — Vision-Aware (Alt+!)</option>
-                          <option value="media_play">Media — Play / Pause</option>
+                          <option value="kaona_ptt">{ST(locale, "flow.hold")}</option>
+                          <option value="kaona_vision">{ST(locale, "flow.vision")}</option>
+                          <option value="media_play">{ST(locale, "set.playPause")}</option>
                           <option value="lock_wheel">{t(locale, "settings.tapLock")}</option>
                           <option value="none">{t(locale, "settings.tapNone")}</option>
                         </GlassSelect>
@@ -4252,17 +4213,17 @@ export const StudioDashboard: React.FC = () => {
                           }
                           className="w-full"
                         >
-                          <option value="volume">System Volume (CoreAudio)</option>
+                          <option value="volume">{ST(locale, "sl.volume")}</option>
                           <option value="app_volume">
-                            Foreground App Volume (Per-App Mixer)
+                            {ST(locale, "sl.app")}
                           </option>
                           <option value="jog_context">
-                            Contextual Jog (Resolve Timeline / Adobe Brush / Zoom)
+                            {ST(locale, "sl.context")}
                           </option>
-                          <option value="brightness">Screen Brightness (SunsetScreen)</option>
-                          <option value="ring_switch">Switch Ring 1 ⇄ Ring 2</option>
-                          <option value="tabs">Browser / IDE Tabs (Ctrl+Tab)</option>
-                          <option value="desktops">Virtual Desktops (Ctrl+Win+←/→)</option>
+                          <option value="brightness">{ST(locale, "sl.bright")}</option>
+                          <option value="ring_switch">{ST(locale, "sl.rings")}</option>
+                          <option value="tabs">{ST(locale, "sl.tabs")}</option>
+                          <option value="desktops">{ST(locale, "sl.desktops")}</option>
                         </GlassSelect>
                       </div>
                     </div>
@@ -4380,9 +4341,9 @@ export const StudioDashboard: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => wheelBridge.setMouseDpiPreset(preset.id)}
-                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer shrink-0 ${
+                                  className={`min-w-[76px] px-2.5 rounded-[9px] text-[11px] font-medium cursor-pointer shrink-0 h-8 inline-flex items-center justify-center ${
                                     isCurrent
-                                      ? "bg-[var(--k-accent)] text-black font-semibold"
+                                      ? "bg-[var(--kg-tint-soft)] text-[var(--k-accent)] font-semibold"
                                       : "bg-[var(--k-panel-2)] hover:border-[var(--k-accent)] border border-[var(--k-line)] text-[var(--k-fg)]"
                                   }`}
                                 >
@@ -4393,13 +4354,14 @@ export const StudioDashboard: React.FC = () => {
                                   type="text"
                                   value={preset.label}
                                   maxLength={24}
+                                  aria-label={ST(locale, "mt.snipTitle")}
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     savePresets(
                                       presets.map((p) => (p.id === preset.id ? { ...p, label: val } : p))
                                     );
                                   }}
-                                  className="w-36 px-2.5 py-1 rounded-lg bg-[var(--k-panel-2)] border border-[var(--k-line)] text-xs text-[var(--k-fg)]"
+                                  className="w-36 px-2.5 rounded-[9px] bg-[var(--k-panel-2)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] h-8"
                                 />
 
                                 <div className="flex items-center gap-2 flex-1 min-w-[200px]">
@@ -4411,6 +4373,7 @@ export const StudioDashboard: React.FC = () => {
                                     min={400}
                                     max={6400}
                                     step={100}
+                                    aria-label={`${getDpiModeText(locale, "dpiLabel")} · ${preset.label}`}
                                     value={preset.dpi}
                                     onChange={(e) => {
                                       const nextDpi = Number(e.target.value);
@@ -4437,6 +4400,7 @@ export const StudioDashboard: React.FC = () => {
                                     min={1}
                                     max={20}
                                     value={curSpeed}
+                                    aria-label={`${getDpiModeText(locale, "speedLabel")} · ${preset.label}`}
                                     onChange={(e) => {
                                       const nextSpd = Math.max(1, Math.min(20, Number(e.target.value) || 10));
                                       savePresets(
@@ -4445,9 +4409,9 @@ export const StudioDashboard: React.FC = () => {
                                         )
                                       );
                                     }}
-                                    className="w-14 px-2 py-1 rounded-lg bg-[var(--k-panel-2)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] text-center"
+                                    className="w-14 px-2 rounded-[9px] bg-[var(--k-panel-2)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] text-center h-8"
                                   />
-                                  <span className="text-[10px] text-[var(--k-dim)] font-mono">/20</span>
+                                  <span className="text-[11px] text-[var(--k-dim)] font-mono">/20</span>
                                 </div>
 
                                 {presets.length > 1 && (
@@ -4459,7 +4423,7 @@ export const StudioDashboard: React.FC = () => {
                                       savePresets(filtered, nextAct);
                                     }}
                                     className="k-aura k-aura--ghost k-aura--sm k-aura--icon"
-                                    title="Delete"
+                                    title={ST(locale, "ui.delete")}
                                   >
                                     <KaonaIcon name="Trash2" size={13} />
                                   </button>
@@ -4483,7 +4447,9 @@ export const StudioDashboard: React.FC = () => {
                         onClick={() =>
                           wheelBridge.listAudioDevices().then((d) => setAudioDevices(d))
                         }
-                        className="k-liquid k-liquid--sm"
+                        className="k-liquid k-liquid--sm k-liquid--icon"
+                        aria-label={ST(locale, "ui.refresh")}
+                        title={ST(locale, "ui.refresh")}
                       >
                         <KaonaIcon name="RefreshCw" size={12} />
                       </button>
@@ -4496,7 +4462,7 @@ export const StudioDashboard: React.FC = () => {
                             key={dev.id}
                             type="button"
                             onClick={() => wheelBridge.setAudioDevice(dev.id, "render")}
-                            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-xs cursor-pointer ${
+                            className={`w-full flex items-center justify-between px-3 rounded-[9px] border text-xs cursor-pointer h-8 ${
                               dev.isDefault
                                 ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                                 : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
@@ -4504,8 +4470,8 @@ export const StudioDashboard: React.FC = () => {
                           >
                             <span className="truncate">{dev.name}</span>
                             {dev.isDefault && (
-                              <span className="text-[10px] font-mono text-[var(--k-accent)] ml-2">
-                                OUT
+                              <span className="text-[11px] font-mono text-[var(--k-accent)] ml-2">
+                                {ST(locale, "ui.output")}
                               </span>
                             )}
                           </button>
@@ -4518,7 +4484,7 @@ export const StudioDashboard: React.FC = () => {
                             key={dev.id}
                             type="button"
                             onClick={() => wheelBridge.setAudioDevice(dev.id, "capture")}
-                            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-xs cursor-pointer ${
+                            className={`w-full flex items-center justify-between px-3 rounded-[9px] border text-xs cursor-pointer h-8 ${
                               dev.isDefault
                                 ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                                 : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-muted)]"
@@ -4526,8 +4492,8 @@ export const StudioDashboard: React.FC = () => {
                           >
                             <span className="truncate">{dev.name}</span>
                             {dev.isDefault && (
-                              <span className="text-[10px] font-mono text-[var(--k-accent)] ml-2">
-                                MIC
+                              <span className="text-[11px] font-mono text-[var(--k-accent)] ml-2">
+                                {ST(locale, "ui.mic")}
                               </span>
                             )}
                           </button>
@@ -4567,6 +4533,15 @@ export const StudioDashboard: React.FC = () => {
               {/* ─── 3. GÉNÉRAL & SYSTÈME (STARTUP, FULLSCREEN GAME GUARD & BACKUP) ─── */}
               {settingsCategory === "general" && (
                 <div className="space-y-4">
+                  <KaonaAccountSetting
+                    locale={locale}
+                    account={kaonaAccount}
+                    onAccount={setKaonaAccount}
+                    autoSync={config.settings.kaonaCloudAutoSync !== false}
+                    onAutoSync={setAutoSync}
+                    onAsk={() => setAccountAsked(true)}
+                    onToast={showToast}
+                  />
                   <div className="k-card p-5">
                     <h3 className="text-sm font-semibold text-[var(--k-fg)]">{ts(locale, "shortcut.section")}</h3>
                     <p className="text-[11px] text-[var(--k-dim)] mt-1 mb-2">{ts(locale, "shortcut.sectionDesc")}</p>
@@ -4591,7 +4566,7 @@ export const StudioDashboard: React.FC = () => {
                     })}
                   </div>
 
-                  {/* Kaona ID administrator only (isAdmin from /v1/auth/me): raw flag, so the
+                  {/* Kaolu Account administrator only (isAdmin from /v1/auth/me): raw flag, so the
                       toggle stays reachable while the preview hides the personal features. */}
                   {accountIsAdmin && (
                     <div className="k-card p-5">
@@ -4601,7 +4576,7 @@ export const StudioDashboard: React.FC = () => {
                             <KaonaIcon name="Eye" size={13.5} className="text-[var(--k-accent)]" />
                             <span>{ts(locale, "preview.title")}</span>
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)] mt-0.5">
+                          <div className="text-[11px] text-[var(--k-dim)] mt-0.5">
                             {ts(locale, "preview.desc")}
                           </div>
                         </div>
@@ -4624,7 +4599,7 @@ export const StudioDashboard: React.FC = () => {
                           <div className="text-xs font-medium text-[var(--k-fg)]">
                             {ts(locale, "startup.launchAtStartup")}
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)]">
+                          <div className="text-[11px] text-[var(--k-dim)]">
                             {ts(locale, "startup.launchAtStartupDesc")}
                           </div>
                         </div>
@@ -4640,7 +4615,7 @@ export const StudioDashboard: React.FC = () => {
                           <div className="text-xs font-medium text-[var(--k-fg)]">
                             {ts(locale, "startup.startMinimized")}
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)]">
+                          <div className="text-[11px] text-[var(--k-dim)]">
                             {ts(locale, "startup.startMinimizedDesc")}
                           </div>
                         </div>
@@ -4661,7 +4636,7 @@ export const StudioDashboard: React.FC = () => {
                           <div className="text-xs font-medium text-[var(--k-fg)]">
                             {ts(locale, "startup.closeKeepsRunning")}
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)]">
+                          <div className="text-[11px] text-[var(--k-dim)]">
                             {ts(locale, "startup.closeKeepsRunningDesc")}
                           </div>
                         </div>
@@ -4683,7 +4658,7 @@ export const StudioDashboard: React.FC = () => {
                             <div className="text-xs font-medium text-[var(--k-fg)]">
                               {ts(locale, isMac ? "startup.hideDockMac" : "startup.hideDockWin")}
                             </div>
-                            <div className="text-[10.5px] text-[var(--k-dim)]">
+                            <div className="text-[11px] text-[var(--k-dim)]">
                               {ts(locale, isMac ? "startup.hideDockMacDesc" : "startup.hideDockWinDesc")}
                             </div>
                           </div>
@@ -4707,7 +4682,7 @@ export const StudioDashboard: React.FC = () => {
                           <div className="text-xs font-medium text-[var(--k-fg)]">
                             {t(locale, "settings.pauseFullscreen")}
                           </div>
-                          <div className="text-[10.5px] text-[var(--k-dim)]">
+                          <div className="text-[11px] text-[var(--k-dim)]">
                             {t(locale, "settings.pauseFullscreenDesc")}
                           </div>
                         </div>
@@ -4759,8 +4734,8 @@ export const StudioDashboard: React.FC = () => {
                             <div className="text-xs font-medium text-[var(--k-fg)]">
                               {ST(locale, "ui.23")}
                             </div>
-                            <div className="text-[10.5px] text-[var(--k-dim)]">
-                              1Password, Bitwarden, KeePassXC, ConcealedType, clés PEM & API
+                            <div className="text-[11px] text-[var(--k-dim)]">
+                              {tp(locale, "onb.privacySub")}
                             </div>
                           </div>
                           <KaonaToggle
@@ -4782,7 +4757,7 @@ export const StudioDashboard: React.FC = () => {
                             <div className="text-xs font-medium text-[var(--k-fg)]">
                               {ST(locale, "ui.24")}
                             </div>
-                            <div className="text-[10.5px] text-[var(--k-dim)]">
+                            <div className="text-[11px] text-[var(--k-dim)]">
                               {ST(locale, "ui.25")}
                             </div>
                           </div>
@@ -4840,7 +4815,7 @@ export const StudioDashboard: React.FC = () => {
                               },
                             })
                           }
-                          className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-[var(--k-surface)] border border-[var(--k-line)] text-xs text-[var(--k-fg)]"
+                          className="flex-1 min-w-[220px] px-3 rounded-[9px] bg-[var(--k-surface)] border border-[var(--k-line)] text-xs text-[var(--k-fg)] h-8"
                         />
                       </div>
                     </div>
@@ -4874,7 +4849,7 @@ export const StudioDashboard: React.FC = () => {
                                   settings: { ...config.settings, excludedExes: nextExes },
                                 });
                               }}
-                              className="text-[var(--k-dim)] hover:text-[var(--k-danger)] cursor-pointer"
+                              className="text-[var(--k-dim)] hover:text-[var(--k-danger)] cursor-pointer w-6 h-6 inline-flex items-center justify-center rounded-md"
                             >
                               <KaonaIcon name="X" size={11} />
                             </button>
@@ -4952,7 +4927,7 @@ export const StudioDashboard: React.FC = () => {
                                     settings: { ...config.settings, excludedExes: nextExes },
                                   });
                                 }}
-                                className={`px-2 py-0.5 rounded-md border text-[10.5px] font-mono inline-flex items-center gap-1 cursor-pointer transition ${
+                                className={`px-2 rounded-[9px] border text-[11px] font-mono inline-flex items-center gap-1 cursor-pointer transition h-8 ${
                                   already
                                     ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-accent)]"
                                     : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-dim)]"
@@ -5045,7 +5020,13 @@ export const StudioDashboard: React.FC = () => {
                             e.currentTarget,
                             async () => {
                               const res = await wheelBridge.importConfigFile();
-                              if (res.ok && res.config) setConfig(res.config);
+                              if (res.ok && res.config) {
+                                recordHistory(res.previousConfig);
+                                configRef.current = res.config;
+                                setConfig(res.config);
+                              } else if (res.error) {
+                                showToast(res.error);
+                              }
                               return { ok: Boolean(res.ok && res.config), error: res.ok && !res.config ? "no config" : undefined };
                             },
                             { label: t(locale, "kit.importing"), doneLabel: t(locale, "kit.imported") },
@@ -5070,11 +5051,15 @@ export const StudioDashboard: React.FC = () => {
                       <button
                         type="button"
                         onClick={async () => {
-                          const fresh = await wheelBridge.resetDefaultConfig();
-                          setConfig(fresh);
+                          const res = await wheelBridge.resetDefaultConfig();
+                          if (res.error) showToast(res.error);
+                          if (!res.ok || !res.config) return;
+                          recordHistory(res.previousConfig);
+                          configRef.current = res.config;
+                          setConfig(res.config);
                           setSelectedProfileId("global");
                           setSubWheelPath([]);
-                          showToast("v2.5.1 Reset OK");
+                          showToast(t(locale, "kit.settingsReset"));
                         }}
                         className="k-aura k-aura--ghost k-aura--sm ml-auto"
                       >
@@ -5092,35 +5077,31 @@ export const StudioDashboard: React.FC = () => {
                     <div className="flex items-center gap-3.5">
                       <img
                         src="./kaona-wheel-icon.png"
-                        alt="Kaona Wheel"
+                        alt={APP_NAME}
                         className="w-11 h-11 object-contain shrink-0 select-none"
                       />
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-base font-semibold text-[var(--k-fg)]">
-                            Kaona Wheel v{appInfo?.version || config.version || "2.5.2"}
+                          <h2 className="text-sm font-semibold text-[var(--k-fg)]">
+                            Kaolu Ring v{appInfo?.version || config.version || "2.5.2"}
                           </h2>
                           {isStoreBuild ? (
                             // Microsoft Store (MSIX) build: the Store installs updates.
                             <span className="kg-state kg-state--ok">{t(locale, "settings.storeManaged")}</span>
                           ) : (
-                          <span className={`kg-state ${appInfo?.upToDate === false ? "kg-state--warn" : "kg-state--ok"}`}>
-                            {appInfo?.upToDate === false
+                          appInfo && (appInfo.upToDate === false || appInfo.checkFailed || appInfo.checkedAt) && (
+                          <span className={`kg-state ${appInfo.upToDate === false || appInfo.checkFailed ? "kg-state--warn" : "kg-state--ok"}`}>
+                            {appInfo.upToDate === false
                               ? `${t(locale, "settings.updateAvailable")} · v${appInfo.latestVersion}`
-                              : `${t(locale, "settings.upToDate")} · v${appInfo?.version || config.version}`}
+                              : appInfo.checkFailed
+                              ? ST(locale, "set.noConnection")
+                              : t(locale, "settings.upToDate")}
                           </span>
+                          )
                           )}
                         </div>
                         <p className="text-xs text-[var(--k-dim)] mt-1">
-                          {appInfo?.buildDate || "2026-11-13"} ·{" "}
-                          <code className="text-[var(--k-muted)]">
-                            {appInfo?.platform || wheelBridge.platform} ({appInfo?.arch || "x64"})
-                          </code>
-                          {appInfo?.sha256 && appInfo.upToDate === false && (
-                            <span className="ml-2 text-[10.5px] font-mono text-[var(--k-ok)]">
-                              SHA-256
-                            </span>
-                          )}
+                          {PLATFORM_NAMES[appInfo?.platform || wheelBridge.platform] || appInfo?.platform} ({appInfo?.arch || "x64"})
                         </p>
                         {appInfo?.upToDate === false && releaseNoteBullets(appInfo.releaseNotes).length > 0 && (
                           <ul className="mt-1.5 max-w-xl space-y-0.5 text-[11px] text-[var(--k-muted)] list-disc ps-4">
@@ -5176,7 +5157,9 @@ export const StudioDashboard: React.FC = () => {
                             showToast(
                               info.upToDate === false
                                 ? `${t(locale, "settings.updateAvailable")} · v${info.latestVersion}`
-                                : `${t(locale, "settings.upToDate")} · v${info.version}`
+                                : info.checkFailed
+                                ? ST(locale, "set.noConnection")
+                                : t(locale, "settings.upToDate")
                             );
                           } finally {
                             setCheckingUpdates(false);
@@ -5211,13 +5194,13 @@ export const StudioDashboard: React.FC = () => {
                               ? ST(locale, "ui.41")
                               : updateProgress.phase === "launching"
                               ? ST(locale, "ui.42")
-                              : updateProgress.error || "Update"}
+                              : updateProgress.error || ST(locale, "set.updateFailed")}
                           </span>
                           <span className="font-mono text-[var(--k-accent)]">
                             {updateProgress.totalBytes && updateProgress.totalBytes > 0
                               ? `${((updateProgress.transferredBytes || 0) / 1048576).toFixed(1)} / ${(
                                   updateProgress.totalBytes / 1048576
-                                ).toFixed(1)} MB (${updateProgress.percent}%)`
+                                ).toFixed(1)} ${ST(locale, "mt.mb")} (${updateProgress.percent}%)`
                               : `${updateProgress.percent}%`}
                           </span>
                         </div>
@@ -5236,7 +5219,7 @@ export const StudioDashboard: React.FC = () => {
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[var(--k-line)]">
                     <div className="p-3 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)]">
-                      <div className="text-[10px] font-mono uppercase text-[var(--k-dim)]">
+                      <div className="text-[11px] font-mono uppercase text-[var(--k-dim)]">
                         {t(locale, "settings.currentVersion")}
                       </div>
                       <div className="text-xs font-semibold text-[var(--k-fg)] mt-0.5">
@@ -5244,21 +5227,19 @@ export const StudioDashboard: React.FC = () => {
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)]">
-                      <div className="text-[10px] font-mono uppercase text-[var(--k-dim)]">
+                      <div className="text-[11px] font-mono uppercase text-[var(--k-dim)]">
                         {t(locale, "settings.daemonStatus")}
                       </div>
                       <div className="text-xs font-semibold text-[var(--k-fg)] mt-0.5">
-                        {appInfo?.daemonPid
-                          ? `${t(locale, "settings.daemonReady")} (PID ${appInfo.daemonPid})`
-                          : t(locale, "settings.daemonReady")}
+                        {!appInfo || appInfo.daemonReady ? t(locale, "settings.daemonReady") : ST(locale, "set.notReady")}
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)]">
-                      <div className="text-[10px] font-mono uppercase text-[var(--k-dim)]">
+                      <div className="text-[11px] font-mono uppercase text-[var(--k-dim)]">
                         {t(locale, "tab.profiles")}
                       </div>
                       <div className="text-xs font-semibold text-[var(--k-fg)] mt-0.5">
-                        {config.profiles.length} active
+                        {config.profiles.filter((p) => p.enabled !== false || p.isDefault || p.id === "global").length}
                       </div>
                     </div>
                   </div>
@@ -5286,12 +5267,14 @@ export const StudioDashboard: React.FC = () => {
               )}
             </div>
           )}
+          </StudioErrorBoundary>
         </div>
       </main>
 
       {/* ─── DETAILS PANEL: the selected slice of the wheel ─── */}
       {activeTab === "wheel" && (
         <aside className="kaona__insp" aria-label={ts(locale, "shell.sliceN").replace("{n}", String(safeSliceIdx + 1))}>
+          <StudioErrorBoundary locale={locale} resetKey={currentSlice?.id || ""}>
           <div className="kg-grip kg-grip--insp" onPointerDown={inspW.onGripPointerDown} onDoubleClick={inspW.reset} aria-hidden="true" />
           <div className="kaona__insp-drag app-drag-region" aria-hidden="true" />
           {currentSlice ? (
@@ -5335,7 +5318,7 @@ export const StudioDashboard: React.FC = () => {
                     className="k-liquid k-liquid--accent k-liquid--sm"
                   >
                     <KaonaIcon name="Play" size={15} strokeWidth={1.7} />
-                    <span className="k-lab">{tp(locale, "macro.runTest")}</span>
+                    <span className="k-lab">{ST(locale, "ui.try")}</span>
                   </button>
                 )}
                 <button
@@ -5349,20 +5332,17 @@ export const StudioDashboard: React.FC = () => {
               </div>
             </div>
           ) : null}
+          </StudioErrorBoundary>
         </aside>
       )}
 
       {/* ─── DISCORD KAONAYA #ALERT QUICK BUG REPORT MODAL (FROM TOPBAR BUG ICON) ─── */}
       {bugModalOpen && (
-        <FloatPortal>
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-          onMouseDown={() => setBugModalOpen(false)}
+        <StudioDialog
+          label={t(locale, "bug.title")}
+          onClose={() => setBugModalOpen(false)}
+          className="w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4"
         >
-          <div
-            className="w-full max-w-lg k-card-elevated kg-float p-5 space-y-4 shadow-2xl animate-wheel-bloom"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-[var(--k-panel-2)] border border-[var(--k-line)] flex items-center justify-center text-[var(--k-accent)]">
@@ -5379,15 +5359,14 @@ export const StudioDashboard: React.FC = () => {
                 type="button"
                 onClick={() => setBugModalOpen(false)}
                 className="k-aura k-aura--ghost k-aura--sm k-aura--icon"
+                aria-label={t(locale, "topbar.close")}
               >
                 <KaonaIcon name="X" size={15} />
               </button>
             </div>
 
             {renderBugReportForm(true)}
-          </div>
-        </div>
-        </FloatPortal>
+        </StudioDialog>
       )}
 
       {/* ─── FIRST-LAUNCH ONBOARDING & OS PERMISSIONS WIZARD ─── */}
@@ -5403,15 +5382,11 @@ export const StudioDashboard: React.FC = () => {
 
       {/* ─── VISUAL OPEN-WINDOW PICKER MODAL (CREATE PROFILE OR APPEND EXE) ─── */}
       {windowPickerMode && (
-        <FloatPortal>
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onMouseDown={() => setWindowPickerMode(null)}
+        <StudioDialog
+          label={ST(locale, windowPickerMode.mode === "create" ? "ui.43" : "ui.44")}
+          onClose={() => setWindowPickerMode(null)}
+          className="w-full max-w-lg p-5 space-y-3.5"
         >
-          <div
-            className="w-full max-w-lg k-card-elevated kg-float p-5 space-y-3.5 shadow-2xl animate-wheel-bloom"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-[var(--k-panel-2)] border border-[var(--k-line)] flex items-center justify-center text-[var(--k-accent)]">
@@ -5441,6 +5416,7 @@ export const StudioDashboard: React.FC = () => {
                   type="button"
                   onClick={() => setWindowPickerMode(null)}
                   className="k-aura k-aura--ghost k-aura--sm k-aura--icon"
+                  aria-label={t(locale, "topbar.close")}
                 >
                   <KaonaIcon name="X" size={15} />
                 </button>
@@ -5480,7 +5456,7 @@ export const StudioDashboard: React.FC = () => {
                         <div className="text-xs font-semibold text-[var(--k-fg)] truncate">
                           {win.title || win.exeName}
                         </div>
-                        <div className="text-[10.5px] font-mono text-[var(--k-accent)] truncate">
+                        <div className="text-[11px] font-mono text-[var(--k-accent)] truncate">
                           {win.exeName}
                         </div>
                       </div>
@@ -5490,10 +5466,18 @@ export const StudioDashboard: React.FC = () => {
                 ))
               )}
             </div>
-          </div>
-        </div>
-        </FloatPortal>
+        </StudioDialog>
       )}
+
+      <KaonaAccountQuestions
+        locale={locale}
+        account={kaonaAccount}
+        onAccount={setKaonaAccount}
+        asked={accountAsked}
+        onClosed={() => setAccountAsked(false)}
+        onAgreed={() => setAutoSync(true)}
+        onToast={showToast}
+      />
 
       {/* Window buttons at the top right (top left in right-to-left languages): the
           Studio window has no native title bar on any platform. */}

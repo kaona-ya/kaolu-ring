@@ -3,8 +3,10 @@ const os = require("node:os");
 const path = require("node:path");
 const https = require("node:https");
 const crypto = require("node:crypto");
+const { spawn } = require("node:child_process");
 const updateSignature = require("./update-signature.cjs");
 const { verifyMacUpdateArchive } = require("./mac-update-verify.cjs");
+const { sha256File } = require("./elevation-guard.cjs");
 
 const { getServices } = require("./services.cjs");
 
@@ -25,6 +27,9 @@ function wheelPlatformKeys(platform, arch, available) {
   return linux.sort((x, y) => Number(y.endsWith("-deb")) - Number(x.endsWith("-deb")));
 }
 
+// Names a release catalog may list this app under.
+const WHEEL_CATALOG_IDS = ["kaolu-ring", "kaolu-wheel", "kao-wheel", "kaona-wheel", "wheel"];
+
 function sha256Of(...values) {
   for (const v of values) {
     const m = /^(?:sha256:)?([a-f0-9]{64})$/i.exec(String(v || "").trim());
@@ -34,7 +39,7 @@ function sha256Of(...values) {
 }
 
 /**
- * True when Kaona Wheel runs from its Microsoft Store (MSIX) package.
+ * True when Kaolu Ring runs from its Microsoft Store (MSIX) package.
  * Electron sets process.windowsStore when the app has a package identity.
  * Fallback, without native code: a packaged app always runs from the
  * read-only ...\WindowsApps\<PackageFullName>\ folder.
@@ -47,6 +52,32 @@ function isWindowsStoreBuild({ proc = process } = {}) {
 
 // First automatic update check: once the app has opened (the check button is immediate).
 const { afterStartup, UPDATE_CHECK_AFTER_MS } = require("./after-startup.cjs");
+
+/**
+ * Starts the verified Windows setup without its pages: it asks this app to quit,
+ * replaces the files, then opens the app again (/REOPEN).
+ * With `installDir`, the setup installs there and nowhere else (/D=, which NSIS
+ * wants last and without quotes, even when the path has spaces: the command line
+ * is then written as is). Without it, the setup uses the folder it recorded.
+ * Resolves once the setup is running, rejects if Windows refuses to start it.
+ */
+function startWindowsSetup(setupPath, { installDir = "", spawnFn = spawn } = {}) {
+  return new Promise((resolve, reject) => {
+    const args = ["/S", "/REOPEN"];
+    const options = { detached: true, stdio: "ignore" };
+    if (installDir) {
+      args.push(`/D=${installDir}`);
+      options.argv0 = `"${setupPath}"`;
+      options.windowsVerbatimArguments = true;
+    }
+    const child = spawnFn(setupPath, args, options);
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
 
 function createUpdaterService({
   app,
@@ -75,6 +106,12 @@ function createUpdaterService({
   platform = process.platform,
   execFileAsync = null,
   verifyMacArchive = verifyMacUpdateArchive,
+  runWindowsSetup = startWindowsSetup,
+  // Windows: "standard", "elevated" or "unknown" (treated as elevated).
+  probeElevation = async () => "unknown",
+  // Elevated: copies the setup into a folder only Administrators can write to.
+  // { ok: true, dir, exePath, installDir } or { ok: false, reason }.
+  prepareAdminSetup = async () => ({ ok: false, reason: "copy_failed" }),
   // Microsoft Store (MSIX) build: the Store installs updates. This updater then
   // sends no request at all, even when one of its
   // IPC handlers is called directly, and never downloads or opens an installer.
@@ -82,6 +119,8 @@ function createUpdaterService({
   updateCheckAfterMs = UPDATE_CHECK_AFTER_MS,
 }) {
   const signatureRequired = updateSignature.isSignatureCheckEnabled(updatePublicKeyHex);
+  // True when the last check got no answer it could read: "up to date" would then be a guess.
+  let lastCheckFailed = false;
   let cachedRemoteRelease = {
     latestVersion: "",
     downloadUrl: "",
@@ -172,15 +211,19 @@ function createUpdaterService({
         ))) ||
       (SERVICES.appsEndpoint && (await httpsJsonGet(SERVICES.appsEndpoint, 2400)));
 
-    if (!data || typeof data !== "object") return cachedRemoteRelease;
+    if (!data || typeof data !== "object") {
+      lastCheckFailed = true;
+      return cachedRemoteRelease;
+    }
 
     let entry = data;
     if (Array.isArray(data.apps)) {
       entry =
-        data.apps.find((a) => a && (a.id === "kaona-wheel" || a.slug === "kaona-wheel" || a.id === "wheel")) ||
+        data.apps.find((a) => a && WHEEL_CATALOG_IDS.some((id) => a.id === id || a.slug === id)) ||
         {};
-    } else if (data["kaona-wheel"]) {
-      entry = data["kaona-wheel"];
+    } else {
+      const id = WHEEL_CATALOG_IDS.find((k) => data[k] && typeof data[k] === "object");
+      if (id) entry = data[id];
     }
 
     const matchPlatItem = (list) => {
@@ -253,6 +296,7 @@ function createUpdaterService({
     const size = chosen ? chosen.size : 0;
     const notes = formatReleaseChangelog(entry);
 
+    lastCheckFailed = !ver;
     if (ver) {
       cachedRemoteRelease = {
         latestVersion: ver,
@@ -286,7 +330,6 @@ function createUpdaterService({
       version: diskVersion,
       latestVersion,
       upToDate,
-      buildDate: "2026-11-13",
       platform: process.platform,
       arch: process.arch,
       exePath: process.execPath,
@@ -301,6 +344,7 @@ function createUpdaterService({
       ...(cachedRemoteRelease.releaseNotes ? { releaseNotes: cachedRemoteRelease.releaseNotes } : {}),
       ...(cachedRemoteRelease.sha256 ? { sha256: cachedRemoteRelease.sha256 } : {}),
       ...(checkedNow ? { checkedAt: new Date().toISOString() } : {}),
+      ...(lastCheckFailed ? { checkFailed: true } : {}),
       // Settings show "Updated by the Microsoft Store" and no check / auto-update controls.
       storeManaged: !!storeManaged,
     };
@@ -359,12 +403,79 @@ function createUpdaterService({
     });
   }
 
+  /** The file at `filePath`, read again from the disk, still has the verified hash. */
+  function isStillVerified(filePath, sha256) {
+    try {
+      return sha256File(filePath) === sha256;
+    } catch {
+      return false;
+    }
+  }
+
+  const changedFileRefusal = () => ({
+    ok: false,
+    error: msgLocale(
+      "Mise à jour refusée : l’installeur relu avant l’ouverture n’est pas celui qui a été vérifié.",
+      "Update refused: the installer read again before opening is not the one that was verified."
+    ),
+  });
+
+  /**
+   * Starts the verified setup. In Administrator mode, a copy placed in a folder
+   * only Administrators can write to is what is checked and started, and it
+   * installs over this very app. The hash is read again right before the start,
+   * on the file that starts, with nothing awaited in between.
+   */
+  async function launchWindowsSetup(downloadedPath, sha256) {
+    let setupPath = downloadedPath;
+    let installDir = "";
+    let adminDir = "";
+    const removeAdminDir = () => {
+      if (!adminDir) return;
+      try {
+        fs.rmSync(adminDir, { recursive: true, force: true });
+      } catch {}
+    };
+    const state = await probeElevation().catch(() => "unknown");
+    if (state !== "standard") {
+      const copy = await prepareAdminSetup(downloadedPath);
+      if (copy.ok) {
+        setupPath = copy.exePath;
+        installDir = copy.installDir || "";
+        adminDir = copy.dir;
+      }
+      // Unknown state, and Program Files refused the folder: not elevated after all.
+      const standardAfterAll = !copy.ok && copy.reason === "not_admin" && state === "unknown";
+      if (!installDir && !standardAfterAll) {
+        removeAdminDir();
+        return {
+          ok: false,
+          error: msgLocale(
+            "Mode Administrateur : l’installeur n’a pas pu être placé dans un dossier protégé, la mise à jour n’est pas lancée. Relancez Kaolu Ring normalement, puis recommencez.",
+            "Administrator mode: the installer could not be placed in a protected folder, so the update is not started. Restart Kaolu Ring normally, then try again."
+          ),
+        };
+      }
+    }
+    if (!isStillVerified(setupPath, sha256)) {
+      removeAdminDir();
+      return changedFileRefusal();
+    }
+    try {
+      await runWindowsSetup(setupPath, { installDir });
+    } catch (err) {
+      removeAdminDir();
+      throw err;
+    }
+    return { ok: true, filePath: setupPath };
+  }
+
   async function downloadAndInstallUpdate() {
     if (storeManaged) {
       return {
         ok: false,
         storeManaged: true,
-        error: msgLocale("Kaona Wheel est mis à jour par le Microsoft Store.", "Kaona Wheel is updated by the Microsoft Store."),
+        error: msgLocale("Kaolu Ring est mis à jour par le Microsoft Store.", "Kaolu Ring is updated by the Microsoft Store."),
       };
     }
     // The URL and the expected SHA-256 both come from the manifest this process
@@ -454,7 +565,7 @@ function createUpdaterService({
     }
 
     const defaultExt = platform === "win32" ? ".exe" : platform === "darwin" ? ".zip" : ".deb";
-    const baseName = path.basename(parsedUrl.pathname) || `Kaona-Wheel-Update${defaultExt}`;
+    const baseName = path.basename(parsedUrl.pathname) || `Kaolu-Ring-Update${defaultExt}`;
     const safeName = baseName.replace(/[^a-zA-Z0-9._-]/g, "_");
     // Fresh, unpredictable folder so nothing can be planted at the path we launch.
     let destPath;
@@ -611,6 +722,7 @@ function createUpdaterService({
       // Only the verified copy is shown, never the zip.
       let openTarget = destPath;
       if (platform === "darwin") {
+        if (!isStillVerified(destPath, dlResult.sha256)) return changedFileRefusal();
         const mac = await verifyMacArchive(destPath, { execFileAsync, tmpDir: path.dirname(destPath) });
         if (!mac || !mac.ok) {
           try {
@@ -633,7 +745,14 @@ function createUpdaterService({
         totalBytes: st.size,
       });
       if (platform === "darwin") shell.showItemInFolder(openTarget);
-      else await shell.openPath(openTarget);
+      else if (platform === "win32") {
+        const started = await launchWindowsSetup(destPath, dlResult.sha256);
+        if (!started.ok) return started;
+        openTarget = started.filePath;
+      } else {
+        if (!isStillVerified(destPath, dlResult.sha256)) return changedFileRefusal();
+        await shell.openPath(openTarget);
+      }
       return { ok: true, filePath: openTarget, sha256: dlResult.sha256, signatureChecked: signatureRequired };
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
@@ -679,6 +798,7 @@ module.exports = {
   KAONA_UPDATER_CHECK_ENDPOINT,
   wheelPlatformKeys,
   createUpdaterService,
+  startWindowsSetup,
   isWindowsStoreBuild,
   UPDATE_CHECK_AFTER_MS,
 };

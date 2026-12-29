@@ -1,4 +1,4 @@
-// IPC of the Kaona ID account and Cloud sync (kaona-sync.cjs). Every call
+// IPC of the Kaolu Account and Cloud sync (kaona-sync.cjs). Every call
 // answers cleanly while sync is not initialized yet (it starts ~1 s after launch).
 
 const NOT_READY = { ok: false, error: "Sync non initialisé" };
@@ -33,8 +33,15 @@ function registerAccountIpc(ipcMain, { getSync }) {
   ipcMain.handle("kaonaAccount:signOut", withSync((s) => s.signOut(), { ok: true }));
   // The user agreed, in the app, to sync this device (see kaona-sync.cjs).
   ipcMain.handle("kaonaAccount:grantConsent", withSync((s) => s.grantConsent()));
+  // The user refused: nothing is synced, the account stays signed in.
+  ipcMain.handle("kaonaAccount:declineConsent", withSync((s) => s.declineConsent()));
+  // First sync with an account that already holds settings: "account" or "device", the ones to keep.
+  ipcMain.handle(
+    "kaonaAccount:answerFirstSync",
+    withSync((s, _e, keep) => s.answerFirstSync(keep === "account" || keep === "device" ? keep : ""))
+  );
   ipcMain.handle("kaonaAccount:syncNow", withSync((s) => s.syncNow("manual")));
-  // Settings opened (user action): reads the Kaona ID role (isAdmin) if not known yet.
+  // Settings opened (user action): reads the Kaolu Account role (isAdmin) if not known yet.
   ipcMain.handle("kaonaAccount:refreshRole", withSync((s) => s.refreshRole(), NOT_READY));
 }
 

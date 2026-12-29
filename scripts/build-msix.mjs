@@ -1,10 +1,10 @@
-// Microsoft Store package (MSIX) for Kaona Wheel: `npm run dist:msix`.
+// Microsoft Store package (MSIX) for Kaolu Ring: `npm run dist:msix`.
 //
 // Separate from the NSIS installer (`npm run dist:win`, scripts/build-windows-installer.mjs),
-// which stays the direct download. Output: release/msix/Kaona Wheel_<version>_x64.msix
+// which stays the direct download. Output: release/msix/Kaolu Ring_<version>_x64.msix
 // (release/ is ignored by git).
 //
-// Same conventions as Kaona Files (kaona-pdf, branch feat/kaona-files-msix): identity
+// Same conventions as Kaolu Files (kaona-pdf, branch feat/kaona-files-msix): identity
 // Kaonaya.KaonaWheel, publisher CN=Kaonaya / Kaonaya, runFullTrust only, no startup task,
 // Windows 10 1809+, en-US and fr-FR, Store tiles in build/appx (scripts/make-store-icons.py).
 // Wheel has no electron-builder: the app folder is the one the NSIS build makes
@@ -30,13 +30,15 @@ const msixDir = path.join(root, "release", "msix");
 const layoutDir = path.join(msixDir, "layout");
 const appxAssetsDir = path.join(root, "build", "appx");
 
+const { app: APP_NAME, scheme: URL_SCHEME } = JSON.parse(fs.readFileSync(path.join(root, "electron", "brand.json"), "utf8"));
+
 export const MSIX_DEFAULTS = {
   identityName: "Kaonaya.KaonaWheel",
   publisher: "CN=Kaonaya",
   publisherDisplayName: "Kaonaya",
   applicationId: "KaonaWheel",
-  displayName: "Kaona Wheel",
-  description: "Kaona Wheel: radial menu, mouse gestures and macros for Windows",
+  displayName: APP_NAME,
+  description: `${APP_NAME}: radial menu, mouse gestures and macros for Windows`,
   // Background of the icon master (build/icon-master-512.png, pixel 2,2)
   backgroundColor: "#269d96",
   languages: ["en-US", "fr-FR"],
@@ -58,9 +60,9 @@ export function msixVersion(version) {
 }
 
 /**
- * AppxManifest.xml, laid out like the one electron-builder wrote for Kaona Files.
+ * AppxManifest.xml, laid out like the one electron-builder wrote for Kaolu Files.
  * Only runFullTrust; no windows.startupTask (nothing starts Wheel after install: R1/R3),
- * no protocol or file type (Wheel registers none).
+ * no file type; one protocol, kaoluring://, which only opens the app.
  */
 export function buildAppxManifest({ version, identityName, publisher } = {}) {
   const o = { ...MSIX_DEFAULTS, identityName: identityName || MSIX_DEFAULTS.identityName, publisher: publisher || MSIX_DEFAULTS.publisher };
@@ -93,7 +95,7 @@ ${resources}
     <rescap:Capability Name="runFullTrust"/>
   </Capabilities>
   <Applications>
-    <Application Id="${o.applicationId}" Executable="app\\Kaona Wheel.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="${o.applicationId}" Executable="app\\${APP_NAME}.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
        BackgroundColor="${o.backgroundColor}"
        DisplayName="${xmlEscape(o.displayName)}"
@@ -103,11 +105,16 @@ ${resources}
         <uap:DefaultTile Wide310x150Logo="assets\\Wide310x150Logo.png" Square310x310Logo="assets\\LargeTile.png" Square71x71Logo="assets\\SmallTile.png" />
       </uap:VisualElements>
       <!-- "Start with Windows" for the Store build. Off by default: Windows only runs it once the user
-           turns "Kaona Wheel" on in Settings > Apps > Startup (a Run registry key written by a packaged
+           turns "Kaolu Ring" on in Settings > Apps > Startup (a Run registry key written by a packaged
            app is private to the package and never read at sign-in). Nothing starts after installation. -->
       <Extensions>
-        <uap5:Extension Category="windows.startupTask" Executable="app\\Kaona Wheel.exe" EntryPoint="Windows.FullTrustApplication">
-          <uap5:StartupTask TaskId="KaonaWheelStartup" Enabled="false" DisplayName="Kaona Wheel" />
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="${URL_SCHEME}">
+            <uap:DisplayName>${xmlEscape(o.displayName)}</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+        <uap5:Extension Category="windows.startupTask" Executable="app\\${APP_NAME}.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="KaonaWheelStartup" Enabled="false" DisplayName="${xmlEscape(o.displayName)}" />
         </uap5:Extension>
       </Extensions>
     </Application>
@@ -172,7 +179,7 @@ async function main() {
   fs.rmSync(priDir, { recursive: true, force: true });
 
   console.log("3. Paquet MSIX (non signé : Partner Center le re-signe)...");
-  const out = path.join(msixDir, `Kaona Wheel_${pkg.version}_x64.msix`);
+  const out = path.join(msixDir, `${APP_NAME}_${pkg.version}_x64.msix`);
   fs.rmSync(out, { force: true });
   execFileSync(path.join(kit, "makeappx.exe"), ["pack", "/d", layoutDir, "/p", out, "/o"], { stdio: ["ignore", "ignore", "inherit"], windowsHide: true });
   console.log("✓", out);

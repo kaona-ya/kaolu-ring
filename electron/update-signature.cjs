@@ -1,23 +1,23 @@
-// Ed25519 signature of Kaona Wheel updates, on top of the SHA-256 of the manifest.
+// Ed25519 signature of Kaolu Ring updates, on top of the SHA-256 of the manifest.
 //
 // Why: the manifest (version, URL, SHA-256) comes from kaona-api, relayed by
-// Kaona Studio. Whoever controls either server could point every Wheel at a
+// Kaolu Suite. Whoever controls either server could point every Wheel at a
 // file of their choice with its matching SHA-256. A signature made offline with
 // a private key that never sits on those servers closes that gap (securite.json,
 // "Update download checked only by SHA-256 from the same manifest", P1).
 //
-// Format (same scheme as Kaona Frame's v2 signatures, scripts/sign-update.mjs):
+// Format (same scheme as Kaolu Lab's v2 signatures, scripts/sign-update.mjs):
 //   <installer>.sig, next to the installer in kaona-api: one line, 128 hex chars,
 //   the Ed25519 signature of
 //     kaona-wheel-update:v2:version:<x.y.z>:sha256:<sha-256 hex of the installer>
-//   The app id stops a package signed for another Kaona app (if the suite shares
+//   The app id stops a package signed for another Kaolu app (if the suite shares
 //   one key) from passing as a Wheel update; the version stops an older signed
 //   installer from being replayed as a new one.
 //
 // A missing, malformed or wrong signature refuses the update: there is no
 // fallback. A packaged build without a key refuses every update (fail-closed).
 //
-// Key: the offline Ed25519 key of the Kaona Electron suite. Only its public half is
+// Key: the offline Ed25519 key of the Kaolu Electron suite. Only its public half is
 // embedded here; the private half stays on the build machine, outside the repository.
 
 const crypto = require("node:crypto");

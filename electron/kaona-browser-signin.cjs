@@ -1,11 +1,11 @@
-// "Sign in with your browser" (Kaona ID), Wheel side.
+// "Sign in with your browser" (Kaolu Account), Wheel side.
 //
-// Device-code flow: Wheel asks kaona-api for a code, opens Kaona ID's approval
+// Device-code flow: Wheel asks kaona-api for a code, opens Kaolu Account's approval
 // page in the default browser, then polls until the person approves there. No
 // local port and no kaona:// callback. The poll token does the job of the state
 // and PKCE verifier of a redirect flow: a secret only this process holds, never
-// written to disk, never put in a URL, never sent to a window. The code that is
-// shown (and put in the URL fragment) gives no access by itself.
+// written to disk, never put in a URL, never sent to a window. The code is shown
+// for the person to type on the approval page; it gives no access by itself.
 //
 // Everything outside (network, browser, timers) is injected, so this module is
 // tested without Electron and without a server.
@@ -20,11 +20,11 @@ const POLL_TOKEN_RE = /^[A-Za-z0-9_-]{16,200}$/;
 // absolute time is not compared with this computer's clock.
 const CODE_TTL_MS = 5 * 60 * 1000;
 
-/** The page only exists in English and French. The code stays in the fragment, out of server logs. */
+/** The page only exists in English and French. The link carries no code: the person types it there. */
 function approvalUrl(code, locale, page = APPROVE_PAGE) {
   if (!page) return "";
   const lang = locale === "fr" ? "?lang=fr" : "";
-  return `https://${page}${lang}#code=${code}`;
+  return `https://${page}${lang}`;
 }
 
 /**

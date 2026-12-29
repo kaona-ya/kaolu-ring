@@ -9,20 +9,132 @@ export interface RadialRadii {
   pushPastOuter: number;
 }
 
+/** Room of the sub-fan and of the arc slider outside the wheel, at scale 1. */
+export const FAN_GAP = 10;
+export const FAN_DEPTH = 58;
+/** Angle covered by a sub-fan, in degrees. */
+export const fanSpanDeg = (items: number): number => Math.min(130, items * 26);
+/** Half the angle covered by the arc slider, in degrees. */
+export const SLIDER_HALF_SPAN = 58;
+
+/**
+ * Beyond 8 slices the first ring gets thicker, so that each name keeps enough room.
+ * The hub and the inner edge do not move: the gesture that reaches a slice stays the same.
+ */
+function extraDepth(ring1Count: number, skin: WheelSkinId): number {
+  if (skin === "compact_zen" || ring1Count <= 8) return 0;
+  return ring1Count <= 10 ? 14 : 28;
+}
+
 export function getRadii(
   scale = 1.0,
   hasRing2 = true,
-  skin: WheelSkinId = "kaona_glass"
+  skin: WheelSkinId = "kaona_glass",
+  ring1Count = 8
 ): RadialRadii {
   const skinMult = skin === "compact_zen" ? 0.82 : 1.0;
-  const s = Math.max(0.75, Math.min(1.35, scale)) * skinMult;
+  const s = Math.max(MIN_WHEEL_SCALE, Math.min(MAX_WHEEL_SCALE, scale)) * skinMult;
+  const extra = extraDepth(ring1Count, skin);
   return {
     hubRadius: Math.round((skin === "compact_zen" ? 64 : 70) * s),
     ring1Inner: Math.round((skin === "compact_zen" ? 70 : 76) * s),
-    ring1Outer: Math.round((hasRing2 ? 166 : 172) * s),
-    ring2Inner: Math.round(172 * s),
-    ring2Outer: Math.round((hasRing2 ? 238 : 172) * s),
-    pushPastOuter: Math.round((hasRing2 ? 302 : 240) * s),
+    ring1Outer: Math.round(((hasRing2 ? 166 : 172) + extra) * s),
+    ring2Inner: Math.round((172 + extra) * s),
+    ring2Outer: Math.round(((hasRing2 ? 238 : 172) + extra) * s),
+    pushPastOuter: Math.round(((hasRing2 ? 302 : 240) + extra) * s),
+  };
+}
+
+export const MIN_WHEEL_SCALE = 0.6;
+export const MAX_WHEEL_SCALE = 1.35;
+/** Distance kept between the wheel and the edges of the screen. */
+const SCREEN_MARGIN = 8;
+/** Height of the buttons shown above the wheel, with their gap. */
+const TOP_BAR_ROOM = 42;
+/** Distance between the wheel, or its open fan, and the buttons above or the selection below. */
+const BAR_GAP = { up: 10, down: 14 };
+/** Half the width of the widest row of buttons, in the language with the longest names. */
+const BAR_HALF_WIDTH = 170;
+
+/**
+ * Distance from the centre of the wheel to the near edge of the buttons above it (`up`) or of
+ * the selection below it (`down`). They move out of the way of a fan or slider open on their side.
+ */
+export function barDistance(
+  side: "up" | "down",
+  outerRadius: number,
+  scale: number,
+  open: { slice: WheelSlice | null | undefined; angleDeg: number } | null
+): number {
+  const pushPast = open?.slice?.pushPast;
+  const near = outerRadius + BAR_GAP[side];
+  if (!open || !pushPast) return near;
+  const halfSpan = pushPast.mode === "sub_fan" ? fanSpanDeg(pushPast.items.length) / 2 : SLIDER_HALF_SPAN;
+  const halfBar = (Math.atan2(BAR_HALF_WIDTH, near) * 180) / Math.PI;
+  const away = Math.abs(signedAngleDiffDeg(open.angleDeg, side === "up" ? 0 : 180));
+  return away < halfSpan + halfBar ? near + (FAN_GAP + FAN_DEPTH) * scale : near;
+}
+
+export interface WheelPlacement {
+  centerX: number;
+  centerY: number;
+  /** Scale really used: the user's, or less when the wheel would not fit on the screen. */
+  scale: number;
+}
+
+/**
+ * Centre and scale of the wheel for one opening. Everything it can show (rings, buttons above,
+ * fans and sliders around) stays on the screen: the centre moves away from the edges first,
+ * then the wheel gets smaller on a screen too small for it.
+ */
+export function placeWheel(
+  view: { width: number; height: number },
+  target: { x: number; y: number },
+  opts: {
+    scale: number;
+    skin: WheelSkinId;
+    /** Slices that can take the first ring in turn: the page(s) of the profile, dropped files… */
+    pages: WheelSlice[][];
+    /** Second ring drawn around the first one (dual mode only). */
+    ring2: WheelSlice[];
+  }
+): WheelPlacement {
+  const { skin, pages, ring2 } = opts;
+  const folders: WheelSlice[][] = [];
+  const openFolders = (slices: WheelSlice[]) => {
+    for (const slice of slices) {
+      if (slice.action.type !== "sub_wheel" || !Array.isArray(slice.action.slices)) continue;
+      folders.push(slice.action.slices);
+      openFolders(slice.action.slices);
+    }
+  };
+  [...pages, ring2].forEach(openFolders);
+  const alone = [...pages, ...folders];
+  const opensOutside = [...alone, ring2].some((slices) => slices.some((s) => s.pushPast));
+  const mostSlices = Math.max(0, ...alone.map((slices) => slices.length));
+  // Room needed on each side of the centre. Above, the buttons go beyond an open fan.
+  const roomAt = (scale: number) => {
+    const outer = Math.max(
+      getRadii(scale, false, skin, mostSlices).ring1Outer,
+      ring2.length > 0 ? getRadii(scale, true, skin, pages[0]?.length || 0).ring2Outer : 0
+    );
+    const fan = opensOutside ? (FAN_GAP + FAN_DEPTH) * scale : 0;
+    const around = outer + SCREEN_MARGIN + Math.max(TOP_BAR_ROOM, fan + 6);
+    return { around, above: Math.max(around, outer + SCREEN_MARGIN + fan + TOP_BAR_ROOM) };
+  };
+  const fits = (scale: number) => {
+    const { around, above } = roomAt(scale);
+    return around * 2 <= view.width && above + around <= view.height;
+  };
+  let scale = Math.max(0.75, Math.min(MAX_WHEEL_SCALE, opts.scale || 1));
+  while (scale > MIN_WHEEL_SCALE && !fits(scale)) scale = Math.max(MIN_WHEEL_SCALE, scale - 0.01);
+  const { around, above } = roomAt(scale);
+  const inside = (value: number, size: number, before: number, after: number) =>
+    Math.round(size <= before + after ? (size + before - after) / 2 : Math.max(before, Math.min(size - after, value)));
+  return {
+    centerX: inside(target.x, view.width, around, around),
+    centerY: inside(target.y, view.height, above, around),
+    scale,
   };
 }
 
@@ -154,7 +266,7 @@ export function resolveRadialHit(params: {
     bloomedRing1Slice = null,
   } = params;
   const hasRing2 = ring2.length > 0;
-  const radii = getRadii(scale, hasRing2, skin);
+  const radii = getRadii(scale, hasRing2, skin, ring1.length);
   const dist = Math.hypot(dx, dy);
   const angleDeg = pointToClockAngleDeg(dx, dy);
 
@@ -188,7 +300,7 @@ export function resolveRadialHit(params: {
 
     if (pSlice.pushPast.mode === "sub_fan" && pSlice.pushPast.items.length > 0) {
       const items = pSlice.pushPast.items;
-      const totalSpan = Math.min(130, items.length * 26);
+      const totalSpan = fanSpanDeg(items.length);
       const halfSpan = totalSpan / 2;
       const clamped = Math.max(-halfSpan + 0.01, Math.min(halfSpan - 0.01, relAngle));
       const subIdx = Math.min(
@@ -208,7 +320,7 @@ export function resolveRadialHit(params: {
     }
 
     if (pSlice.pushPast.mode === "arc_slider") {
-      const halfArc = 58; // 116° smooth sweep
+      const halfArc = SLIDER_HALF_SPAN; // 116° smooth sweep
       // For bottom-hemisphere slices (e.g. 180° South), invert relAngle so moving cursor Left -> Right increases 0% -> 100%
       const effectiveRel = cAngle > 110 && cAngle < 250 ? -relAngle : relAngle;
       const pct = Math.round(Math.max(0, Math.min(100, ((effectiveRel + halfArc) / (halfArc * 2)) * 100)));

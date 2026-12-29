@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Kaona Kit 1.3.0 in Kaona Wheel: the sound settings survive a restart, and the wheel window follows them.
+// Kaona Kit 1.3.0 in Kaolu Ring: the sound settings survive a restart, and the wheel window follows them.
 //
 //   npm run build && node scripts/verify-kit-sons-restart.mjs [--chrome=path] [--cdp=9615] [--http=5615]
 //
@@ -86,7 +86,7 @@ async function openSoundSettings() {
   const ok = await ev(`(() => { const b = [...document.querySelectorAll('aside button')].find((x) => x.textContent.trim() === 'Settings'); if (!b) return false; b.setAttribute('data-kw-target', '1'); return true; })()`);
   if (!ok) throw new Error("bouton Settings introuvable");
   await click("[data-kw-target]");
-  await click('[data-kpill-key="appearance"]');
+  // Settings opens on "Appearance & Language", where the block is.
   if (!(await ev("!!document.querySelector('.k-sounds .ksons')"))) throw new Error("bloc « Interface sounds » absent");
 }
 const row = (id) => `.k-sounds .ksons__ligne[data-groupe="${id}"] .ktoggle`;
@@ -144,9 +144,9 @@ async function main() {
     console.log("1. Premier lancement : couper Hover, Clicks, puis tout");
     let chrome = await startChrome(profile);
     await load(base);
-    expect((await ev("window.KaonaSons && window.KaonaSons.version")) === "1.1.0", "KaonaSons 1.1.0 chargé");
+    expect((await ev("window.KaonaSons && window.KaonaSons.version")) === "1.2.0" && (await ev("window.KaonaSons.collections()")) === "wheel", "KaonaSons 1.2.0 chargé, les sons de Wheel actifs");
     await openSoundSettings();
-    expect((await ev("document.querySelectorAll('.k-sounds .ksons__ligne[data-groupe]').length")) === 6, "six types affichés (Hover compris : appli d'ordinateur)");
+    expect((await ev("document.querySelectorAll('.k-sounds .ksons__ligne[data-groupe]').length")) === 7, "six types affichés (Hover compris : appli d'ordinateur), et ceux de Wheel");
     expect(await ev(`document.querySelector('.k-sounds .ksons__ligne--general .ksons__titre').textContent === 'Interface sounds'`), "titre « Interface sounds »");
     await click(row("hover"));
     await click(row("click"));
@@ -173,6 +173,7 @@ async function main() {
     expect((await ev("window.KaonaSons.groupeCoupe('hover') && window.KaonaSons.groupeCoupe('click')")) === true, "roue : Hover et Clicks coupés");
     // jouer() refuses a type that is off before it even looks at the audio context.
     expect((await ev("window.KaonaSons.jouer('hover')")) === false && (await ev("window.KaonaSons.jouer('click')")) === false, "roue : jouer('hover') et jouer('click') refusés");
+    expect((await ev("window.KaonaSons.jouer('step') && window.KaonaSons.jouer('wheel-open')")) === true, "roue : ses sons propres jouent encore");
     expect((await ev("window.KaonaSons.groupeCoupe('toggles') === false && window.KaonaSons.couper() === false")) === true, "roue : sons allumés, type « Switches » actif");
     await stopChrome(chrome);
   } finally {

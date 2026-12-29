@@ -5,7 +5,7 @@ import { StudioDashboard } from "./components/StudioDashboard";
 import { FloatingDropShelf } from "./components/FloatingDropShelf";
 import { IS_WEB_EMBED } from "./web/webDemo";
 
-// Démo web (Kaona Studio) seulement : roue dans la page et tutoriel d'accueil
+// Démo web (Kaolu Suite) seulement : roue dans la page et tutoriel d'accueil
 const WebDemoLayer = IS_WEB_EMBED ? React.lazy(() => import("./web/WebDemoLayer")) : null;
 
 export const App: React.FC = () => {

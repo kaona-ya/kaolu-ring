@@ -6,11 +6,12 @@ import {
 } from "./kaonaKit";
 
 /**
- * Kaona Wheel Sound Feedback Facade (backed by Kaona Kit 1.3.0 `KaonaSons` 1.1.0).
+ * Kaolu Ring Sound Feedback Facade (backed by Kaona Kit 1.3.0 `KaonaSons` 1.2.0).
  * Non-blocking: `KaonaSons.jouer()` never delays wheel actions or IPC dispatch.
  * Respects `localStorage['kaona:sons']` via `KaonaSons.couper()`, and each sound type
- * (`kaona:sons:off`): the kit filters inside `jouer()`, so `hover` (a sector passed under
- * the pointer) follows "Hover", `click` follows "Clicks", and so on.
+ * (`kaona:sons:off`): the kit filters inside `jouer()`, so `click` follows
+ * "Clicks", and so on. `step` (a sector passed under the pointer) and `wheel-open` are Wheel's
+ * own sounds, each with its own switch.
  */
 class WheelSoundEngine {
   private _enabled = true;
@@ -47,15 +48,21 @@ class WheelSoundEngine {
 
   public sliceTick(_sliceIndex = 0, _ring: 1 | 2 = 1): void {
     if (!this.enabled) return;
-    playKaonaSound("hover");
+    playKaonaSound("step");
   }
 
   public pushPastBloom(): void {
     if (!this.enabled) return;
-    playKaonaSound("hover");
+    playKaonaSound("step");
   }
 
-  /** A panel of the wheel opens or closes (sub-wheel, search): "Windows" type, never the hover sound. */
+  /** The wheel appears. */
+  public wheelOpen(): void {
+    if (!this.enabled) return;
+    playKaonaSound("wheel-open");
+  }
+
+  /** A panel of the wheel opens or closes (sub-wheel, search): "Windows" type, never the sector sound. */
   public panel(open: boolean): void {
     if (!this.enabled) return;
     playKaonaSound(open ? "open" : "close");

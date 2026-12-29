@@ -9,7 +9,7 @@
  * @returns {string|null} a reason to refuse, or null when allowed
  */
 function refusePortKill(numPid, { ownPid, listedPids, freshPorts, msgLocale }) {
-  if (!Number.isInteger(numPid) || numPid <= 4 || numPid === ownPid) return "PID protégé";
+  if (!Number.isInteger(numPid) || numPid <= 4 || numPid === ownPid) return msgLocale("PID protégé", "Protected PID");
   if (!listedPids.has(numPid)) {
     return msgLocale("Processus absent de la liste des ports.", "Process not in the ports list.");
   }

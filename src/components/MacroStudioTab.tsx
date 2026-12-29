@@ -13,12 +13,15 @@ import type {
 } from "../types/wheel";
 import { wheelBridge } from "../bridge/wheelBridge";
 import { KaonaIcon } from "../core/icons";
-import { t, trText } from "../core/i18n";
+import { replacePlatformModifiers, t, trText } from "../core/i18n";
+import { recordedKeyName, type KeyboardLayout } from "../core/keyNames";
+import { keysFromText } from "../core/sliceEdits";
 import { tp } from "../core/i18nPanels";
-import { ST, fmt } from "../core/i18nStudio";
+import { ST, fmt, labelled } from "../core/i18nStudio";
 import { confirmWork, dissolveThen, offerUndo, playKaonaSound, shakeElement } from "../core/kaonaKit";
 import { useKaonaCascade } from "../core/useKaonaKit";
 import GlassSelect from "./GlassSelect";
+import { SUITE } from "../core/suiteNames";
 
 interface MacroStudioTabProps {
   macros: MacroDefinition[];
@@ -101,6 +104,8 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
   onSaveMacros,
 }) => {
   const effLocale: SupportedLocale = locale || "en";
+  // Key that ends a recording: the native programs do not all use the same one.
+  const stopKey = wheelBridge.platform === "win32" ? "F12" : effLocale === "fr" ? "Échap" : "Esc";
   const [selectedId, setSelectedId] = useState<string>(macros[0]?.id || "");
   const [isRecording, setIsRecording] = useState(false);
   const [recordMoves, setRecordMoves] = useState(false);
@@ -311,10 +316,17 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
     });
   };
 
+  const [keyboard, setKeyboard] = useState<KeyboardLayout | null>(null);
+  useEffect(() => {
+    const { keyboard: api } = navigator as Navigator & { keyboard?: { getLayoutMap?: () => Promise<KeyboardLayout> } };
+    api?.getLayoutMap?.().then(setKeyboard, () => {}); // Unknown keyboard: the usual signs.
+  }, []);
+  const stepKey = (key: string | number) => recordedKeyName(effLocale, wheelBridge.platform, String(key), keyboard);
+
   const describeStepBadge = (step: MacroStep) => {
     switch (step.type) {
       case "kaona_speech":
-        return "Kaona Flow";
+        return SUITE.voice;
       case "system_action":
         return ST(effLocale, "macro.stepSystem");
       case "window_snap":
@@ -328,11 +340,11 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
       case "delay":
         return fmt(ST(effLocale, "macro.stepDelay"), step.ms ?? step.delayMs);
       case "key_down":
-        return fmt(ST(effLocale, "macro.stepKeyDown"), step.key || step.vk || "");
+        return fmt(ST(effLocale, "macro.stepKeyDown"), stepKey(step.key || (step.vk ? `Key${step.vk}` : "")));
       case "key_up":
-        return fmt(ST(effLocale, "macro.stepKeyUp"), step.key || step.vk || "");
+        return fmt(ST(effLocale, "macro.stepKeyUp"), stepKey(step.key || (step.vk ? `Key${step.vk}` : "")));
       case "key_tap":
-        return fmt(ST(effLocale, "macro.stepKeyTap"), step.key ?? "");
+        return fmt(ST(effLocale, "macro.stepKeyTap"), stepKey(step.key ?? ""));
       case "mouse_click":
         return fmt(ST(effLocale, "macro.stepMouseClick"), step.button || "left");
       case "mouse_down":
@@ -374,10 +386,22 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
     }
   };
 
+  const playbackLabel = (mode: MacroPlaybackMode): string =>
+    tp(
+      effLocale,
+      mode === "repeat_n"
+        ? "macro.playbackRepeat"
+        : mode === "while_held"
+        ? "macro.playbackHeld"
+        : mode === "toggle_loop"
+        ? "macro.playbackToggle"
+        : "macro.playbackOnce"
+    );
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <div className="grid grid-cols-1 md:grid-cols-[minmax(220px,4fr)_minmax(0,8fr)] gap-5">
       {/* Left column: macro list and ready-made macros */}
-      <div className="lg:col-span-4 space-y-3">
+      <div className="min-w-0 space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold text-[var(--k-fg)]">
@@ -414,27 +438,21 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                     : "bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)]"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[var(--k-fg)] truncate" dir="auto">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--k-fg)] min-w-0" dir="auto">
                     {trText(effLocale, m.name)}
                   </span>
-                  {isRunningThis ? (
-                    <span className="kg-state kg-state--ok">
-                      #{macroLive.iteration}
-                    </span>
-                  ) : (
-                    <span className="kg-meta shrink-0">
-                      {macroTypeBadge(m)}
+                  {isRunningThis && (
+                    <span className="kg-state kg-state--ok shrink-0">
+                      {macroLive.iteration}
                     </span>
                   )}
                 </div>
                 <div className="text-[11px] text-[var(--k-dim)] mt-1 line-clamp-2">
                   {trText(effLocale, m.description || `${m.steps.length}`)}
                 </div>
-                <div className="flex items-center gap-2 mt-1.5 text-[10px] font-mono text-[var(--k-muted)]">
-                  <span>{m.steps.length}</span>
-                  <span>·</span>
-                  <span>{m.playbackMode}</span>
+                <div className="mt-1.5 text-[11px] text-[var(--k-muted)]">
+                  {[macroTypeBadge(m), playbackLabel(m.playbackMode), labelled(effLocale, ST(effLocale, "macro.steps"), m.steps.length)].join("\u00a0· ")}
                 </div>
               </button>
             );
@@ -456,10 +474,10 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                 className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[var(--k-panel)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line)] text-left cursor-pointer"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--k-fg)] truncate" dir="auto">
+                  <div className="text-xs font-medium text-[var(--k-fg)]" dir="auto">
                     {ST(effLocale, tpl.textKey)}
                   </div>
-                  <div className="text-[10px] text-[var(--k-dim)] truncate" dir="auto">
+                  <div className="text-[11px] text-[var(--k-dim)] leading-snug" dir="auto">
                     {ST(effLocale, `${tpl.textKey}Sub`)}
                   </div>
                 </div>
@@ -483,22 +501,25 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
 
       {/* Right column: mode, recorder and steps */}
       {selectedMacro && (
-        <div className="lg:col-span-8 space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="k-card p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--k-line)] pb-3">
               <div className="flex-1 min-w-[220px]">
                 <input
                   type="text"
-                  value={selectedMacro.name}
+                  value={trText(effLocale, selectedMacro.name)}
+                  aria-label={ST(effLocale, "mt.snipTitle")}
                   onChange={(e) => updateCurrentMacro({ name: e.target.value })}
                   className="w-full text-sm font-semibold bg-transparent text-[var(--k-fg)] focus:outline-none border-b border-transparent focus:border-[var(--k-accent)] pb-0.5"
                 />
                 <input
                   type="text"
-                  value={selectedMacro.description || ""}
+                  value={trText(effLocale, selectedMacro.description)}
                   onChange={(e) => updateCurrentMacro({ description: e.target.value })}
-                  placeholder="..."
-                  className="w-full text-xs bg-transparent text-[var(--k-dim)] focus:outline-none mt-1"
+                  placeholder={ST(effLocale, "ui.description")}
+                  aria-label={ST(effLocale, "ui.description")}
+                  title={trText(effLocale, selectedMacro.description)}
+                  className="w-full text-xs bg-transparent text-[var(--k-dim)] text-ellipsis focus:outline-none mt-1"
                 />
               </div>
 
@@ -579,7 +600,7 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
             </div>
 
             {/* Playback & Coordinate Settings */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] gap-3">
               <div>
                 <GlassSelect
                   value={selectedMacro.playbackMode}
@@ -605,7 +626,7 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                     onChange={(e) =>
                       updateCurrentMacro({ repeatCount: Math.max(1, Number(e.target.value) || 1) })
                     }
-                    className="w-full h-9 px-3 rounded-lg bg-[var(--k-panel)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)]"
+                    className="w-full px-3 rounded-[9px] bg-[var(--k-panel)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] h-8"
                   />
                 </div>
               )}
@@ -632,7 +653,7 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                   <span>{tp(effLocale, "macro.recordLive")}</span>
                   {isRecording && (
                     <span className="kg-state kg-state--bad">
-                      REC · {liveRecCount} (F12)
+                      {liveRecCount} · {stopKey}
                     </span>
                   )}
                 </div>
@@ -671,7 +692,7 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                   }}
                   className="k-liquid k-liquid--sm kg-danger"
                 >
-                  <span className="k-lab">{tp(effLocale, "macro.stopRecord")} (F12)</span>
+                  <span className="k-lab">{tp(effLocale, "macro.stopRecord")} ({stopKey})</span>
                 </button>
               )}
             </div>
@@ -680,22 +701,22 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-[var(--k-dim)]">
-                  {tp(effLocale, "macro.stepsTimeline")} :
+                  {labelled(effLocale, tp(effLocale, "macro.stepsTimeline"))}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => normalizeDelays(21, "fixed_delay")}
                     className="k-liquid k-liquid--sm"
                   >
-                    <span className="k-lab">21 ms</span>
+                    <span className="k-lab">{ST(effLocale, "macro.sameDelay")}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => normalizeDelays(15, "no_delay")}
                     className="k-liquid k-liquid--sm"
                   >
-                    <span className="k-lab">15 ms</span>
+                    <span className="k-lab">{ST(effLocale, "macro.fastDelay")}</span>
                   </button>
                   <button
                     type="button"
@@ -771,7 +792,7 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
             <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1">
               {selectedMacro.steps.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--k-dim)]">
-                  {tp(effLocale, "macro.emptyStepsHint")}
+                  {fmt(tp(effLocale, "macro.emptyStepsHint"), stopKey)}
                 </div>
               ) : (
                 selectedMacro.steps.map((step, idx) => (
@@ -810,12 +831,12 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                         }}
                         className="w-52"
                       >
-                        <option value="handsfree">Dictée Mains Libres</option>
-                        <option value="ptt">Dictée PTT (RightCtrl)</option>
-                        <option value="vision_aware">Vision-Aware (Alt+!)</option>
-                        <option value="command_rewrite">Réécriture IA (Alt+:)</option>
-                        <option value="quick_rephrase">Reformulation (Alt+;)</option>
-                        <option value="paste_last">Coller Dernière Dictée</option>
+                        <option value="handsfree">{ST(effLocale, "flow.hands")}</option>
+                        <option value="ptt">{ST(effLocale, "flow.hold")}</option>
+                        <option value="vision_aware">{ST(effLocale, "flow.vision")}</option>
+                        <option value="command_rewrite">{ST(effLocale, "flow.rewrite")}</option>
+                        <option value="quick_rephrase">{ST(effLocale, "flow.rephrase")}</option>
+                        <option value="paste_last">{ST(effLocale, "flow.last")}</option>
                       </GlassSelect>
                     )}
 
@@ -829,17 +850,17 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                         }}
                         className="w-52"
                       >
-                        <option value="task_view">Vue des Tâches (Win+Tab)</option>
-                        <option value="cast_connect">Cast & Bluetooth (Win+K)</option>
-                        <option value="action_center">Centre de Contrôle (Win+A)</option>
-                        <option value="mic_mute">Couper / Activer Micro</option>
-                        <option value="screen_snip">Capture d’écran (Win+Shift+S)</option>
-                        <option value="emoji_panel">Emojis (Win+;)</option>
-                        <option value="desktop_left">Bureau Gauche</option>
-                        <option value="desktop_right">Bureau Droite</option>
-                        <option value="desktop_new">Nouveau Bureau</option>
-                        <option value="show_desktop">Afficher Bureau (Win+D)</option>
-                        <option value="lock_pc">Verrouiller PC (Win+L)</option>
+                        <option value="task_view">{ST(effLocale, "sys.tasks")}</option>
+                        <option value="cast_connect">{ST(effLocale, "sys.bluetooth")}</option>
+                        <option value="action_center">{ST(effLocale, "sys.control")}</option>
+                        <option value="mic_mute">{ST(effLocale, "sys.mic")}</option>
+                        <option value="screen_snip">{ST(effLocale, "sys.snip")}</option>
+                        <option value="emoji_panel">{ST(effLocale, "sys.emoji")}</option>
+                        <option value="desktop_left">{ST(effLocale, "sys.prevDesk")}</option>
+                        <option value="desktop_right">{ST(effLocale, "sys.nextDesk")}</option>
+                        <option value="desktop_new">{ST(effLocale, "sys.newDesk")}</option>
+                        <option value="show_desktop">{ST(effLocale, "sys.showDesk")}</option>
+                        <option value="lock_pc">{ST(effLocale, "sys.lock")}</option>
                       </GlassSelect>
                     )}
 
@@ -853,15 +874,15 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                         }}
                         className="w-48"
                       >
-                        <option value="left">Moitié Gauche (50 %)</option>
-                        <option value="right">Moitié Droite (50 %)</option>
-                        <option value="center75">Centrer 75 %</option>
-                        <option value="maximize">Maximiser</option>
-                        <option value="next_monitor">Autre Écran</option>
-                        <option value="tl">Quart Haut-Gauche</option>
-                        <option value="tr">Quart Haut-Droite</option>
-                        <option value="bl">Quart Bas-Gauche</option>
-                        <option value="br">Quart Bas-Droite</option>
+                        <option value="left">{ST(effLocale, "snap.left")}</option>
+                        <option value="right">{ST(effLocale, "snap.right")}</option>
+                        <option value="center75">{ST(effLocale, "snap.center75")}</option>
+                        <option value="maximize">{ST(effLocale, "snap.maximize")}</option>
+                        <option value="next_monitor">{ST(effLocale, "snap.next_monitor")}</option>
+                        <option value="tl">{ST(effLocale, "snap.tl")}</option>
+                        <option value="tr">{ST(effLocale, "snap.tr")}</option>
+                        <option value="bl">{ST(effLocale, "snap.bl")}</option>
+                        <option value="br">{ST(effLocale, "snap.br")}</option>
                       </GlassSelect>
                     )}
 
@@ -874,7 +895,7 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                           copy[idx] = { ...step, text: e.target.value };
                           updateCurrentMacro({ steps: copy });
                         }}
-                        className="w-60 px-2 py-1 rounded bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)]"
+                        className="w-60 px-2 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] h-8"
                         placeholder="{clipboard}, {date}..."
                       />
                     )}
@@ -882,19 +903,16 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                     {step.type === "chord" && (
                       <input
                         type="text"
-                        value={(step.keys || []).join("+")}
+                        value={replacePlatformModifiers((step.keys || []).join("+"))}
                         onChange={(e) => {
                           const copy = [...selectedMacro.steps];
                           copy[idx] = {
                             ...step,
-                            keys: e.target.value
-                              .split("+")
-                              .map((k) => k.trim())
-                              .filter(Boolean),
+                            keys: keysFromText(e.target.value, step.keys || [], replacePlatformModifiers("Primary")),
                           };
                           updateCurrentMacro({ steps: copy });
                         }}
-                        className="w-40 px-2 py-1 rounded bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-accent)]"
+                        className="w-40 px-2 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-accent)] h-8"
                         placeholder="Ctrl+Shift+T"
                       />
                     )}
@@ -909,8 +927,8 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                             copy[idx] = { ...step, target: e.target.value };
                             updateCurrentMacro({ steps: copy });
                           }}
-                          className="w-48 px-2 py-1 rounded bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)]"
-                          placeholder="Chemin .exe / .bat / URL"
+                          className="w-48 px-2 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-[var(--k-fg)] h-8"
+                          placeholder={ST(effLocale, "macro.runPath")}
                         />
                         <button
                           type="button"
@@ -931,11 +949,12 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
 
                     {/* Step Delay ms */}
                     <div className="flex items-center gap-1.5 ml-auto">
-                      <span className="text-[10px] text-[var(--k-dim)]">{ST(effLocale, "macro.stepDelayLabel")}</span>
+                      <span className="text-[11px] text-[var(--k-dim)]">{ST(effLocale, "macro.stepDelayLabel")}</span>
                       <input
                         type="number"
                         min={0}
                         max={60000}
+                        aria-label={`${ST(effLocale, "macro.stepDelayLabel")} ${idx + 1}`}
                         value={step.type === "delay" ? step.ms ?? 100 : step.delayMs}
                         onChange={(e) => {
                           const v = Math.max(0, Number(e.target.value) || 0);
@@ -944,9 +963,9 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                             step.type === "delay" ? { ...step, ms: v } : { ...step, delayMs: v };
                           updateCurrentMacro({ steps: copy });
                         }}
-                        className="w-16 px-2 py-1 rounded bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-right text-[var(--k-fg)]"
+                        className="w-16 px-2 rounded-[9px] bg-[var(--k-bg)] border border-[var(--k-line)] text-xs font-mono text-right text-[var(--k-fg)] h-8"
                       />
-                      <span className="text-[10px] font-mono text-[var(--k-dim)]">ms</span>
+                      <span className="text-[11px] font-mono text-[var(--k-dim)]">ms</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -954,6 +973,8 @@ export const MacroStudioTab: React.FC<MacroStudioTabProps> = ({
                           updateCurrentMacro({ steps: copy });
                         }}
                         className="k-aura k-aura--ghost k-aura--sm k-aura--icon"
+                        aria-label={ST(effLocale, "ui.delete")}
+                        title={ST(effLocale, "ui.delete")}
                       >
                         <KaonaIcon name="X" size={13} />
                       </button>

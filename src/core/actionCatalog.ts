@@ -1,4 +1,5 @@
 import type { PushPastConfig, WheelAction } from "../types/wheel";
+import { APP_NAME, SUITE_NAME, suiteAppName } from "./suiteNames.ts";
 
 export type ActionCategoryId =
   | "nav"
@@ -42,10 +43,10 @@ export const ACTION_CATEGORIES: ActionCategoryMeta[] = [
   },
   {
     id: "sub_wheel",
-    label: "Sous-roue / Dossier",
-    shortLabel: "Sous-roue",
+    label: "Sous-menu / Dossier",
+    shortLabel: "Sous-menu",
     icon: "FolderOpen",
-    description: "Vraie sous-roue radiale enfant de 4 à 12 tuiles avec retour au centre",
+    description: "Sous-menu radial de 4 à 12 tuiles, avec retour au centre",
   },
   {
     id: "system",
@@ -70,14 +71,14 @@ export const ACTION_CATEGORIES: ActionCategoryMeta[] = [
   },
   {
     id: "capture",
-    label: "Kaona Capture & Écran",
+    label: "Kaolu Capture & Écran",
     shortLabel: "Capture",
     icon: "Camera",
     description: "Capture zone, Vidéo/GIF, Réponse Email IA, OCR, Épingler & Pipette",
   },
   {
     id: "speech",
-    label: "Kaona Flow & Voix",
+    label: "Kaolu Voice",
     shortLabel: "Dictée IA",
     icon: "Mic",
     description: "Dictée Mains Libres, PTT, Vision-Aware & Réécriture",
@@ -816,29 +817,29 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
   {
     id: "fan_kaona_suite",
     category: "apps",
-    label: "Éventail Kaona",
-    subtitle: "Apps Kaona en arc",
-    description: "Déploie toutes vos applications Kaona (Flow, Capture, Frame, Player, Files) en éventail",
+    label: "Éventail Kaolu",
+    subtitle: "Apps Kaolu en arc",
+    description: "Déploie toutes vos applications Kaolu (Voice, Capture, Lab, Player, Files) en éventail",
     icon: "Sparkles",
     keywords: ["eventail kaona", "suite kaona", "icones en eventail", "frame", "flow", "player", "files"],
     action: { type: "kaona_bridge", appId: "kaona-speech" },
     presetPushPast: {
       mode: "sub_fan",
       items: [
-        { id: "fk-sp", label: "Kaona Flow", icon: "Mic", action: { type: "kaona_bridge", appId: "kaona-speech" } },
-        { id: "fk-cp", label: "Kaona Capture", icon: "Camera", action: { type: "kaona_bridge", appId: "kaona-capture" } },
-        { id: "fk-dr", label: "Kaona Frame", icon: "Palette", action: { type: "kaona_bridge", appId: "kaona-darkroom" } },
-        { id: "fk-vi", label: "Kaona Player (Video)", icon: "Film", action: { type: "kaona_bridge", appId: "kaona-video" } },
-        { id: "fk-mu", label: "Kaona Player (Music)", icon: "Music", action: { type: "kaona_bridge", appId: "kaona-music" } },
+        { id: "fk-sp", label: "Kaolu Voice", icon: "Mic", action: { type: "kaona_bridge", appId: "kaona-speech" } },
+        { id: "fk-cp", label: "Kaolu Capture", icon: "Camera", action: { type: "kaona_bridge", appId: "kaona-capture" } },
+        { id: "fk-dr", label: "Kaolu Lab", icon: "Palette", action: { type: "kaona_bridge", appId: "kaona-darkroom" } },
+        { id: "fk-vi", label: "Kaolu Player (Video)", icon: "Film", action: { type: "kaona_bridge", appId: "kaona-video" } },
+        { id: "fk-mu", label: "Kaolu Player (Music)", icon: "Music", action: { type: "kaona_bridge", appId: "kaona-music" } },
       ],
     },
   },
   {
     id: "kaona_app_darkroom",
     category: "apps",
-    label: "Kaona Frame",
+    label: "Kaolu Lab",
     subtitle: "Développement RAW & Photo",
-    description: "Lance directement Kaona Frame (installé ou build local)",
+    description: "Lance directement Kaolu Lab (installé ou build local)",
     icon: "Palette",
     keywords: ["kaona frame", "photo", "raw", "lightroom", "retouche"],
     action: { type: "kaona_bridge", appId: "kaona-darkroom" },
@@ -846,17 +847,17 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
   {
     id: "kaona_app_video",
     category: "apps",
-    label: "Kaona Player",
+    label: "Kaolu Player",
     subtitle: "Lecteur Cinéma & Streaming",
-    description: "Lance Kaona Player",
+    description: "Lance Kaolu Player",
     icon: "Film",
     keywords: ["kaona player", "lecteur video", "cinema", "tv"],
     action: { type: "kaona_bridge", appId: "kaona-video" },
     presetPushPast: {
       mode: "sub_fan",
       items: [
-        { id: "kv-open", label: "Kaona Player", icon: "Film", action: { type: "kaona_bridge", appId: "kaona-video" } },
-        { id: "kv-url", label: "Lire URL copiée", icon: "Play", action: { type: "file_quick_action", operation: "url_open_kaona_video" } },
+        { id: "kv-open", label: "Kaolu Player", icon: "Film", action: { type: "kaona_bridge", appId: "kaona-video" } },
+        { id: "kv-url", label: "Lire l’adresse sélectionnée", icon: "Play", action: { type: "file_quick_action", operation: "url_open_kaona_video" } },
       ],
     },
   },
@@ -884,7 +885,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "system",
     label: "Scène Cinéma",
     subtitle: "Audio TV + Dimmer + Caféine",
-    description: "Bascule la sortie audio vers la TV ou la barre de son, tamise le moniteur PC via SunsetScreen, active l’anti-veille et lance Kaona Player",
+    description: "Bascule la sortie audio vers la TV ou la barre de son, tamise le moniteur PC via SunsetScreen, active l’anti-veille et lance Kaolu Player",
     icon: "Tv",
     keywords: ["scene cinema", "tv", "film", "dimmer", "kaona player", "ambiance"],
     action: { type: "scene", sceneId: "scene_cinema_lg" },
@@ -893,8 +894,8 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     id: "scene_studio_audio",
     category: "system",
     label: "Scène Studio Audio",
-    subtitle: "Interface audio + Kaona Player",
-    description: "Bascule la sortie audio sur votre interface audio, coupe les distractions et lance Kaona Player",
+    subtitle: "Interface audio + Kaolu Player",
+    description: "Bascule la sortie audio sur votre interface audio, coupe les distractions et lance Kaolu Player",
     icon: "Headphones",
     keywords: ["scene studio", "interface audio", "mao", "musique", "sample", "audio"],
     action: { type: "scene", sceneId: "scene_studio_audio" },
@@ -924,7 +925,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "apps",
     label: "Actions Fichier & Média",
     subtitle: "WebP · 50% · WAV · MP4 · Git",
-    description: "Transforme instantanément le fichier sélectionné dans l’Explorateur Windows (Image → WebP, Redim 50%, Vidéo → WAV pour Kaona Frame / DAW, Compression MP4)",
+    description: "Transforme instantanément le fichier sélectionné dans l’Explorateur Windows (Image → WebP, Redim 50%, Vidéo → WAV pour Kaolu Lab / DAW, Compression MP4)",
     icon: "Image",
     keywords: ["webp", "convertir image", "extraire wav", "compresser mp4", "ffmpeg", "explorateur", "fichier"],
     action: { type: "file_quick_action", operation: "img_to_webp" },
@@ -964,7 +965,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "creative",
     label: "Extraire Audio WAV",
     subtitle: "Vidéo → WAV 48kHz (Sample)",
-    description: "Extrait la piste audio en WAV 48 kHz sans perte depuis la vidéo sélectionnée (idéal pour Kaona Frame / DAW)",
+    description: "Extrait la piste audio en WAV 48 kHz sans perte depuis la vidéo sélectionnée (idéal pour Kaolu Lab / DAW)",
     icon: "FileAudio",
     keywords: ["extraire audio", "wav", "mp4 to wav", "sample", "ffmpeg", "kaona frame"],
     action: { type: "file_quick_action", operation: "video_extract_wav" },
@@ -982,9 +983,9 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
   {
     id: "fq_url_kaona_video",
     category: "apps",
-    label: "URL → Kaona Player",
-    subtitle: "Ouvrir lien copié dans Kaona Player",
-    description: "Envoie l’URL vidéo copiée ou sélectionnée directement dans Kaona Player",
+    label: "URL → Kaolu Player",
+    subtitle: "Ouvrir le lien sélectionné dans Kaolu Player",
+    description: "Envoie l’URL vidéo sélectionnée directement dans Kaolu Player",
     icon: "Play",
     keywords: ["url video", "kaona player", "youtube", "flux", "stream"],
     action: { type: "file_quick_action", operation: "url_open_kaona_video" },
@@ -1024,7 +1025,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "apps",
     label: "Éventail Édition",
     subtitle: "Couper · Copier · Coller",
-    description: "Action Ring d’édition rapide : Couper, Copier, Coller, Annuler, Rétablir",
+    description: "Menu radial d’édition rapide : Couper, Copier, Coller, Annuler, Rétablir",
     icon: "Scissors",
     keywords: ["action ring", "eventail edition", "copier", "coller", "couper", "annuler"],
     action: { type: "shortcut", keys: ["Ctrl", "C"] },
@@ -1044,7 +1045,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "apps",
     label: "Presse-papiers Pro",
     subtitle: "60 éléments & Images",
-    description: "Ouvre l’historique intelligent Kaona Wheel (texte, images, favoris épinglés)",
+    description: "Ouvre l’historique intelligent Kaolu Ring (texte, images, favoris épinglés)",
     icon: "ClipboardList",
     keywords: ["presse-papiers", "clipboard", "historique", "copier"],
     action: { type: "tool_open", tool: "clipboard" },
@@ -1169,7 +1170,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "apps",
     label: "Dicter Note → Tableau 1",
     subtitle: "Voix → Tableau Distant #1",
-    description: "Ouvre l’ajout de note ciblé sur le Tableau Distant #1 et démarre immédiatement la dictée vocale Kaona Flow",
+    description: "Ouvre l’ajout de note ciblé sur le Tableau Distant #1 et démarre immédiatement la dictée vocale Kaolu Voice",
     icon: "Mic",
     keywords: ["dicter note", "tableau 1", "roadmap", "voix", "remote", "kaona flow"],
     action: { type: "system_action", actionId: "remote_quick_dictate_1" },
@@ -1179,7 +1180,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "apps",
     label: "Dicter Note → Tableau 2",
     subtitle: "Voix → Tableau Distant #2",
-    description: "Ouvre l’ajout de note ciblé sur le Tableau Distant #2 et démarre immédiatement la dictée vocale Kaona Flow",
+    description: "Ouvre l’ajout de note ciblé sur le Tableau Distant #2 et démarre immédiatement la dictée vocale Kaolu Voice",
     icon: "Mic",
     keywords: ["dicter note", "tableau 2", "roadmap", "voix", "remote", "kaona flow"],
     action: { type: "system_action", actionId: "remote_quick_dictate_2" },
@@ -1427,7 +1428,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "audio",
     label: "Lecture / Pause",
     subtitle: "Média Play / Pause",
-    description: "Met en pause ou reprend Spotify, YouTube, Apple Music ou Kaona Player",
+    description: "Met en pause ou reprend Spotify, YouTube, Apple Music ou Kaolu Player",
     icon: "Play",
     keywords: ["play", "pause", "lecture", "musique", "spotify", "media"],
     action: { type: "media", mediaCmd: "play_pause" },
@@ -1454,13 +1455,13 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
   },
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 5. KAONA CAPTURE & COULEURS ÉCRAN
+  // 5. KAOLU CAPTURE & COULEURS ÉCRAN
   // ═══════════════════════════════════════════════════════════════════════════
   {
     id: "kc_photo",
     category: "capture",
     label: "Capture Zone",
-    subtitle: "Kaona Capture Photo",
+    subtitle: "Kaolu Capture Photo",
     description: "Sélectionne une zone d’écran avec annotations vectorielles instantanées",
     icon: "Camera",
     keywords: ["capture", "screenshot", "photo", "zone", "lightshot", "kaona capture"],
@@ -1470,7 +1471,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     id: "kc_video",
     category: "capture",
     label: "Vidéo / GIF 60fps",
-    subtitle: "Enregistreur Kaona",
+    subtitle: "Enregistreur Kaolu",
     description: "Enregistre une zone ou l’écran en vidéo MP4 60 fps ou GIF animé",
     icon: "Film",
     keywords: ["video", "gif", "enregistrer ecran", "record", "kaona capture"],
@@ -1481,7 +1482,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     category: "capture",
     label: "Réponse Email IA",
     subtitle: "Capture + Brouillon Email",
-    description: "Capture un email à l’écran et génère automatiquement une réponse pertinente avec Kaona Capture",
+    description: "Capture un email à l’écran et génère automatiquement une réponse pertinente avec Kaolu Capture",
     icon: "Send",
     keywords: ["email", "mail", "reponse email", "brouillon", "screenshot email", "kaona capture"],
     action: { type: "kaona_capture", mode: "email" },
@@ -1548,14 +1549,14 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
   },
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 6. KAONA FLOW & DICTÉE IA
+  // 6. KAOLU SPEAK & DICTÉE IA
   // ═══════════════════════════════════════════════════════════════════════════
   {
     id: "ks_handsfree",
     category: "speech",
     label: "Dictée Mains Libres",
-    subtitle: "Kaona Flow · Ctrl+Win+Space",
-    description: "Démarre ou arrête la dictée vocale continue Kaona Flow",
+    subtitle: "Kaolu Voice · Ctrl+Win+Space",
+    description: "Démarre ou arrête la dictée vocale continue Kaolu Voice",
     icon: "Mic",
     keywords: ["dictee", "mains libres", "voix", "flow", "kaona flow"],
     action: { type: "kaona_speech", mode: "handsfree" },
@@ -1782,7 +1783,7 @@ export const ACTION_CATALOG: CatalogActionItem[] = [
     id: "cr_resolve_voice_marker",
     category: "creative",
     label: "Marqueur Vocal",
-    subtitle: "Resolve + Kaona Flow",
+    subtitle: "Resolve + Kaolu Voice",
     description: "Pose un marqueur sur la timeline Resolve et dicte la note à la voix",
     icon: "Mic",
     keywords: ["resolve", "marqueur", "marker", "vocal", "note"],
@@ -2028,7 +2029,7 @@ export function inferSliceMetadata(action: WheelAction): {
         img_resize_50: { label: "Image 50%", subtitle: "Redimensionner ÷ 2", icon: "Minimize2" },
         video_extract_wav: { label: "Extraire WAV", subtitle: "Audio sans perte", icon: "FileAudio" },
         video_compress_mp4: { label: "Compresser MP4", subtitle: "H.264 léger", icon: "Film" },
-        url_open_kaona_video: { label: "URL → Kaona Player", subtitle: "Lire flux vidéo", icon: "Play" },
+        url_open_kaona_video: { label: "URL → Kaolu Player", subtitle: "Lire flux vidéo", icon: "Play" },
         git_copy_status: { label: "Git Status", subtitle: "Copier résumé Git", icon: "GitBranch" },
       };
       return map[action.operation] || { label: "Action Fichier", subtitle: "Traitement express", icon: "Image" };
@@ -2052,15 +2053,11 @@ export function inferSliceMetadata(action: WheelAction): {
         icon: action.operation === "mute_foreground" ? "VolumeX" : "Volume1",
       };
     case "kaona_bridge": {
-      const nice = action.appId
-        .replace(/^kaona-/, "Kaona ")
-        .replace(/-/g, " ")
-        .replace(/\b\w/g, (c) => c.toUpperCase());
-      return { label: nice.slice(0, 18), subtitle: "Suite Kaona", icon: "Sparkles" };
+      return { label: suiteAppName(action.appId), subtitle: SUITE_NAME, icon: "Sparkles" };
     }
     case "sub_wheel":
       return {
-        label: "Sous-roue",
+        label: "Sous-menu",
         subtitle: `${action.slices?.length || 0} tuiles`,
         icon: "FolderOpen",
       };
@@ -2093,6 +2090,6 @@ export function inferSliceMetadata(action: WheelAction): {
     case "macro":
       return { label: "Macro Studio", subtitle: action.macroId, icon: "Zap" };
     default:
-      return { label: "Action", subtitle: "Kaona Wheel", icon: "Sparkles" };
+      return { label: "Action", subtitle: APP_NAME, icon: "Sparkles" };
   }
 }

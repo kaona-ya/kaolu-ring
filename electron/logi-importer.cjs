@@ -69,7 +69,7 @@ function convertLogiCardToAction(card, kaonaSpeechShortcuts = {}) {
     }
     if (sysAct === "SHOW_RADIAL_MENU") {
       return {
-        label: "Action Ring (Menu Radial)",
+        label: "Menu radial",
         summary: "Menu Radial d’édition (Couper/Copier/Coller/Undo)",
         icon: "Compass",
         action: { type: "shortcut", keys: ["Ctrl", "C"] },
@@ -210,8 +210,8 @@ function convertLogiCardToAction(card, kaonaSpeechShortcuts = {}) {
 
     if (normChord && normChord === hfNorm) {
       return {
-        label: "Dictée Kaona Flow",
-        summary: `${chordStr} (Mains Libres Kaona Flow)`,
+        label: "Dictée Kaolu Voice",
+        summary: `${chordStr} (Mains Libres Kaolu Voice)`,
         icon: "Mic",
         isKaonaSpeechDictation: true,
         keys,
@@ -308,7 +308,7 @@ function convertLogiMacroInfo(mInfo) {
   };
 }
 
-// Only the shortcut keys Wheel uses are read from Kaona Speech's settings table,
+// Only the shortcut keys Wheel uses are read from Kaolu Voice's settings table,
 // never the rest of it.
 const KAONA_SPEECH_SHORTCUT_KEYS = [
   "shortcut_ptt",
@@ -344,17 +344,25 @@ async function inspectLogiOptionsAndKaonaSpeech(requestFromDaemon, extraOpts = {
     ...extraDbPaths,
     ...(process.platform === "win32"
       ? [
+          path.join(localAppData, "KaoluVoice", "kaona_flow.sqlite"),
+          path.join(localAppData, "KaoSpeak", "kaona_flow.sqlite"),
           path.join(localAppData, "KaonaSpeech", "kaona_flow.sqlite"),
           path.join(appData, "Kaona Speech", "kaona_flow.sqlite"),
           path.join(appData, "kaona-speech", "kaona_flow.sqlite"),
         ]
       : process.platform === "darwin"
         ? [
+            path.join(home, "Library", "Application Support", "KaoluVoice", "kaona_flow.sqlite"),
+            path.join(home, "Library", "Application Support", "KaoSpeak", "kaona_flow.sqlite"),
             path.join(home, "Library", "Application Support", "KaonaSpeech", "kaona_flow.sqlite"),
             path.join(home, "Library", "Application Support", "kaona-flow", "kaona_flow.sqlite"),
             path.join(home, "Library", "Application Support", "com.kaona.speech", "kaona_flow.sqlite"),
           ]
         : [
+            path.join(home, ".config", "kaolu-voice", "kaona_flow.sqlite"),
+            path.join(home, ".local", "share", "kaolu-voice", "kaona_flow.sqlite"),
+            path.join(home, ".config", "kao-speak", "kaona_flow.sqlite"),
+            path.join(home, ".local", "share", "kao-speak", "kaona_flow.sqlite"),
             path.join(home, ".config", "KaonaSpeech", "kaona_flow.sqlite"),
             path.join(home, ".local", "share", "KaonaSpeech", "kaona_flow.sqlite"),
             path.join(home, ".config", "kaona-flow", "kaona_flow.sqlite"),
@@ -454,7 +462,7 @@ async function inspectLogiOptionsAndKaonaSpeech(requestFromDaemon, extraOpts = {
             };
           }
         } else {
-          // Thumb button directly assigned to a keystroke (e.g. F14 for Kaona Wheel!)
+          // Thumb button directly assigned to a keystroke (e.g. F14 for Kaolu Ring!)
           const direct = convertLogiCardToAction(thumbCard, kaonaSpeechShortcuts);
           summary.thumbMode = "direct_keystroke";
           summary.thumbBoundToKey = (direct.keys || []).join("+") || direct.summary;
@@ -479,7 +487,7 @@ async function inspectLogiOptionsAndKaonaSpeech(requestFromDaemon, extraOpts = {
         }
       }
     } catch (err) {
-      console.error("[Kaona Wheel] Logi settings parse error:", err);
+      console.error("[Kaolu Ring] Logi settings parse error:", err);
     }
   }
 
@@ -505,7 +513,7 @@ async function inspectLogiOptionsAndKaonaSpeech(requestFromDaemon, extraOpts = {
           }
         }
       } catch (err) {
-        console.error("[Kaona Wheel] Logi macros parse error:", err);
+        console.error("[Kaolu Ring] Logi macros parse error:", err);
       }
     }
   }

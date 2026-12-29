@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Kaona Wheel v2.5.0 — Native Linux (Ubuntu X11 & Wayland) Daemon
+# Kaolu Ring v2.5.0 — Native Linux (Ubuntu X11 & Wayland) Daemon
 # Supports:
 #   - Global Dual-Trigger (Mouse5 / Mouse4 / MiddleClick / Alt+Space / F14 / Custom Chords) + Wheel V & Horizontal Thumb Wheel via /dev/input/event* (evdev)
 #   - Per-Application Mouse Button Remapping (Mouse4 / Mouse5 / MiddleClick) + Live Macro Recording & Playback
@@ -10,6 +10,7 @@
 #   - Active window detection, fullscreen game detection, open windows, confidential clipboard & Excluded Apps blacklist
 
 import base64
+import ctypes
 import errno
 import glob
 import json
@@ -19,6 +20,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -67,6 +69,8 @@ STATE = {
     "virtual_dx": 0.0,
     "virtual_dy": 0.0,
     "last_move_emit": 0.0,
+    # Scale of the screen the wheel is on: the wheel is drawn that much larger in pixels.
+    "screen_scale": 1.0,
     "recording_macro": False,
     "record_moves": False,
     "recorded_steps": [],
@@ -75,7 +79,17 @@ STATE = {
     "record_start_x": 960,
     "record_start_y": 540,
     "macro_running": False,
-    "macro_abort": False,
+    "macro_run": None,
+    "last_sequence": 0,
+    "input_watched": False,
+    "copy_sent_at": 0.0,
+    "user_copy_key_at": 0.0,
+    "user_click_at": 0.0,
+    "late_count": 0,
+    "late_watch": 0,
+    "late_baseline": "",
+    "late_answer": "",
+    "input_sealed": False,
     "active_macro_id": "",
     "ghost_wids": set(),
     "pinned_player": "",
@@ -298,7 +312,7 @@ def should_skip_trigger(fg: dict) -> bool:
         non_games = {
             "firefox", "chrome", "google-chrome", "chromium", "brave", "microsoft-edge", "librewolf",
             "code", "cursor", "antigravity", "claude", "nautilus", "dolphin", "thunar",
-            "gnome-terminal-server", "kitty", "alacritty", "wezterm-gui", "ghostty", "kaona-wheel"
+            "gnome-terminal-server", "kitty", "alacritty", "wezterm-gui", "ghostty", "kaolu ring", "kaolu-ring", "kaolu-ring-bin", "kaolu wheel", "kaolu-wheel", "kaolu-wheel-bin", "kao wheel", "kao-wheel", "kao-wheel-bin", "kaona wheel", "kaona-wheel"
         }
         if exe and exe not in non_games:
             return True
@@ -411,7 +425,7 @@ def run_cmd_c(args, timeout=1.5) -> str:
 
 
 def normalize_audio_name(s) -> str:
-    """Bluetooth and audio names may use different apostrophes ("Lucas's" / "Lucas’s")."""
+    """Bluetooth and audio names may use different apostrophes ("Nora's" / "Nora’s")."""
     return str(s or "").replace("’", "'").replace("‘", "'").replace(" ", " ").strip()
 
 
@@ -779,10 +793,10 @@ def get_mpris_media() -> dict:
 
     chosen = None
     chosen_status = ""
-    # Prefer currently Playing player (prioritizing Kaona Music / Spotify)
+    # Prefer currently Playing player (prioritizing Kaolu Player / Spotify)
     sorted_players = sorted(
         players,
-        key=lambda p: (0 if ("kaona" in p.lower() or "spotify" in p.lower()) else 1),
+        key=lambda p: (0 if ("kaona" in p.lower() or "kaolu" in p.lower() or "kao-player" in p.lower() or "kao player" in p.lower() or "spotify" in p.lower()) else 1),
     )
     for p in sorted_players:
         st = run_cmd(["playerctl", "-p", p, "status"], timeout=0.4)
@@ -883,7 +897,7 @@ def list_open_windows(max_count: int = 8) -> list:
         if len(parts) < 5:
             continue
         wid_hex, desk, pid_str, _host, title = parts
-        if desk == "-1" or not title or "Kaona Wheel" in title:
+        if desk == "-1" or not title or "Kaolu Ring" in title or "Kaolu Wheel" in title or "Kao Wheel" in title or "Kaona Wheel" in title:
             continue
         try:
             wid = int(wid_hex, 16)
@@ -944,10 +958,24 @@ def pick_screen_color(x: int, y: int):
     return "#2AA6A0", 42, 166, 160
 
 
+# Key names of the app, the same on every system, that xdotool spells otherwise.
+XDO_KEY_NAMES = {
+    "CTRL": "ctrl", "CONTROL": "ctrl", "PRIMARY": "ctrl", "ALT": "alt", "OPTION": "alt", "SHIFT": "shift",
+    "WIN": "super", "META": "super", "SUPER": "super", "CMD": "super", "ALTGR": "ISO_Level3_Shift", "ALTGRAPH": "ISO_Level3_Shift",
+    "ARROWLEFT": "Left", "LEFT": "Left", "ARROWRIGHT": "Right", "RIGHT": "Right",
+    "ARROWUP": "Up", "UP": "Up", "ARROWDOWN": "Down", "DOWN": "Down",
+    "ENTER": "Return", "RETURN": "Return", "ESCAPE": "Escape", "ESC": "Escape",
+    "SPACE": "space", "TAB": "Tab", "BACKSPACE": "BackSpace", "DELETE": "Delete", "DEL": "Delete", "INSERT": "Insert",
+    "HOME": "Home", "END": "End", "PAGEUP": "Prior", "PAGEDOWN": "Next", "PRINTSCREEN": "Print", "PAUSE": "Pause",
+    "PLUS": "plus", "MINUS": "minus", "MEDIAPLAYPAUSE": "XF86AudioPlay", "MEDIANEXT": "XF86AudioNext", "MEDIAPREV": "XF86AudioPrev",
+    "VOLUMEMUTE": "XF86AudioMute", "VOLUMEUP": "XF86AudioRaiseVolume", "VOLUMEDOWN": "XF86AudioLowerVolume",
+}
+
+
 def safe_xdo_key(k):
-    """Key name for xdotool, or None. A lone "-" is the minus key; any other
-    name that starts with "-" (xdotool would read it as an option) or holds
-    whitespace is refused."""
+    """Key name for xdotool, or None. A lone sign goes by its character code: xdotool knows
+    none by itself, and would read "-" as an option. Any other name that starts with "-" or
+    holds whitespace is refused."""
     k = str(k)
     if k == "-":
         return "minus"
@@ -955,45 +983,168 @@ def safe_xdo_key(k):
         return "space"
     if not k or k.startswith("-") or any(c.isspace() for c in k):
         return None
-    return k
+    if len(k) == 1:
+        return k.lower() if k.isascii() and k.isalnum() else f"U{ord(k.lower()[0]):04X}"
+    return XDO_KEY_NAMES.get(k.upper(), k)
 
 
-def send_linux_chord(keys):
+def linux_keysyms(text):
+    """X symbol of each character, the one xdotool looks for on the keyboard."""
+    symbol = ctypes.CDLL("libxkbcommon.so.0").xkb_utf32_to_keysym
+    symbol.restype = ctypes.c_uint32
+    return [symbol(ctypes.c_uint32(ord(c))) for c in text]
+
+
+LETTER_KEYS_LOCK = threading.Lock()
+
+
+def give_keys_to_letters(text):
+    """For a letter the layout lacks, xdotool lends a key during one keystroke: a window a little
+    late reads nothing, and an accented capital comes out small. Each of these letters gets a
+    free key before the text, small and capital together, and keeps it."""
+    letters = list(dict.fromkeys(c for c in text if ord(c) > 126))
+    if not letters:
+        return
+    with LETTER_KEYS_LOCK:
+        keys = {}
+        for line in run_cmd(["xmodmap", "-pk"]).splitlines():
+            if re.match(r"\s*\d+\s", line):
+                keys[int(line.split()[0])] = {int(s, 16) for s in re.findall(r"\b0x([0-9a-f]+)", line)} - {0}
+        present = set().union(*keys.values())
+        # One stays free: xdotool needs it for the letters that found none.
+        free = [code for code, symbols in keys.items() if not symbols][:-1]
+        given = []
+        try:
+            for letter in letters:
+                pair = [letter.lower(), letter.upper()]
+                symbols = linux_keysyms("".join(pair) if pair[0] != pair[1] and all(len(p) == 1 for p in pair) else letter)
+                if free and not present.issuperset(linux_keysyms(letter)):
+                    given += ["-e", f"keycode {free.pop(0)} = {' '.join(hex(s) for s in symbols)}"]
+                    present.update(symbols)
+        except (OSError, AttributeError):
+            return  # Without this library the letters are lent, as xdotool does.
+        if given:
+            run_cmd(["xmodmap", *given])
+
+
+def linux_typing(text):
+    """The command that types in this session, without the text, and the text as it wants it."""
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wtype"):
+        return ["wtype", "--"], text
+    if shutil.which("xdotool"):
+        give_keys_to_letters(text)
+        # A line feed is a key that few applications know: Return in its place.
+        return ["xdotool", "type", "--clearmodifiers", "--"], text.replace("\r\n", "\n").replace("\n", "\r")
+    if shutil.which("ydotool"):
+        return ["ydotool", "type", "--"], text
+    return [], ""
+
+
+def note_linux_copy_key(key, held):
+    """Copy or cut sent by a wheel, a button or a macro counts like the user's own key."""
+    key = str(key).lower()
+    mods = {str(k).lower().split("_")[0] for k in held}
+    if (mods & {"ctrl", "control"} and key in ("c", "x", "insert")) or ("shift" in mods and key == "delete") or key == "print":
+        STATE["user_copy_key_at"] = time.monotonic()
+
+
+def send_linux_chord(keys, asking_for_copy=False, wait=False):
+    """asking_for_copy: the copy of copy_from_linux_target, which is not one of the user.
+    wait: comes back once the keys are played."""
     mapped = []
     for k in keys:
-        ku = k.upper()
-        if ku in ("CTRL", "CONTROL", "PRIMARY"):
-            mapped.append("ctrl")
-        elif ku in ("ALT", "OPTION"):
-            mapped.append("alt")
-        elif ku == "SHIFT":
-            mapped.append("shift")
-        elif ku in ("WIN", "META", "SUPER", "CMD"):
-            mapped.append("super")
-        elif ku in ("ARROWLEFT", "LEFT"):
-            mapped.append("Left")
-        elif ku in ("ARROWRIGHT", "RIGHT"):
-            mapped.append("Right")
-        elif ku in ("ARROWUP", "UP"):
-            mapped.append("Up")
-        elif ku in ("ARROWDOWN", "DOWN"):
-            mapped.append("Down")
-        elif ku in ("ENTER", "RETURN"):
-            mapped.append("Return")
-        elif ku in ("ESCAPE", "ESC"):
-            mapped.append("Escape")
-        else:
-            sk = safe_xdo_key(k)
-            if sk is None:
-                return
-            mapped.append(sk.lower() if len(sk) == 1 else sk)
+        sk = safe_xdo_key(k)
+        if sk is None:
+            return
+        mapped.append(sk)
     if not mapped:
         return
+    if not asking_for_copy:
+        for key in mapped:
+            note_linux_copy_key(key, mapped + [name for kind, name in HELD_INPUTS if kind == "key"])
     chord_str = "+".join(mapped)
     if shutil.which("xdotool"):
-        subprocess.Popen(["xdotool", "key", "--clearmodifiers", "--", chord_str])
+        (run_cmd if wait else subprocess.Popen)(["xdotool", "key", "--clearmodifiers", "--", chord_str])
     elif shutil.which("ydotool"):
         subprocess.Popen(["ydotool", "key", chord_str])
+
+
+def linux_clipboard_stamp() -> str:
+    """Changes with every copy. Empty when this session gives no way to know."""
+    if os.environ.get("DISPLAY") and shutil.which("xclip"):
+        return run_cmd(["xclip", "-o", "-selection", "clipboard", "-t", "TIMESTAMP"], timeout=0.25)
+    return ""
+
+
+def copy_from_linux_target(obj) -> dict:
+    """Asks the target for a copy, never with Ctrl+C in a terminal (it would interrupt the
+    running command), and not at all once another window has come in front.
+    changed: True or False, None when the clipboard cannot be watched."""
+    wid = int(obj.get("hwnd") or 0)
+    front = inspect_active_window()
+    if wid > 0 and shutil.which("xdotool"):
+        # Only the windows of Kaolu Ring give their place back to the target.
+        own = front.get("pid", 0) > 0 and front["pid"] in (os.getpid(), STATE["parent_pid"])
+        if front.get("hwnd", 0) in (0, wid) or own:
+            run_cmd(["xdotool", "windowactivate", "--sync", str(wid)], timeout=0.35)
+            front = inspect_active_window()
+    exe = normalize_exe_token(front.get("exeName", ""))
+    if is_terminal_exe(exe) or exe in (obj.get("terminalApps") or []):
+        return {"changed": False, "skipped": "terminal"}
+    if wid > 0 and front.get("hwnd", 0) not in (0, wid):
+        return {"changed": False, "skipped": "other_window"}
+    # Ctrl+Insert copies too and interrupts nothing: used where a terminal cannot be ruled out,
+    # in editors that contain one and in windows whose program is unknown.
+    with_insert = not exe or exe in (obj.get("insertCopyApps") or [])
+    before = STATE["late_baseline"] = linux_clipboard_stamp()
+    STATE["copy_sent_at"] = time.monotonic()
+    send_linux_chord(["Ctrl", "Insert" if with_insert else "c"], asking_for_copy=True)
+    # No stamp before the copy: an empty clipboard, or an owner that does not give one.
+    deadline = time.monotonic() + max(0, min(2000, int(obj.get("waitMs") or 0))) / 1000.0
+    while time.monotonic() < deadline:
+        time.sleep(0.03)
+        stamp = linux_clipboard_stamp()
+        if stamp and stamp != before:
+            time.sleep(0.04)
+            return {"changed": True}
+    return {"changed": False if before else None}
+
+
+def linux_copied_by_user() -> bool:
+    """Tells what was copied since, by the user (a key with Ctrl, or a click just before) or by a
+    wheel, a button or a macro, from the late answer to our copy. True when the keyboard and the
+    mouse cannot be watched here."""
+    if not STATE["input_watched"]:
+        return True
+    sent = STATE["copy_sent_at"]
+    return STATE["user_copy_key_at"] > sent or STATE["user_click_at"] > max(sent, time.monotonic() - 1.5)
+
+
+def await_linux_late_copy(obj) -> dict:
+    """Waits for a clipboard change after a copy that was not answered in time (see
+    selection-probe.cjs). restart: count from now, not from that copy. waitMs 0: answers at once."""
+    if obj.get("restart"):
+        STATE["late_baseline"] = linux_clipboard_stamp()
+    baseline = STATE["late_baseline"]
+    STATE["late_count"] += 1
+    mine = STATE["late_watch"] = STATE["late_count"]  # Ends the watch before this one.
+    deadline = time.monotonic() + max(0, min(10000, int(obj.get("waitMs") or 0))) / 1000.0
+    try:
+        while True:
+            stamp = linux_clipboard_stamp()
+            if stamp and stamp != baseline:
+                break
+            if time.monotonic() >= deadline or STATE["late_watch"] != mine:
+                return {"changed": False, "byUser": False}
+            time.sleep(0.1)
+        by_user = linux_copied_by_user()
+        time.sleep(0.04)
+        if not by_user:
+            STATE["late_answer"] = linux_clipboard_stamp()
+        return {"changed": True, "byUser": by_user}
+    finally:
+        if STATE["late_watch"] == mine:
+            STATE["late_watch"] = 0
 
 
 def list_xrandr_monitors():
@@ -1331,7 +1482,7 @@ def should_remap_mouse_button(button_name: str):
     if fg_pid == os.getpid() or (parent_pid > 0 and fg_pid == parent_pid):
         return False, fg
     exe = normalize_exe_token(fg.get("exeName", ""))
-    if exe in ("kaona wheel", "kaona-wheel"):
+    if exe in ("kaolu ring", "kaolu-ring", "kaolu-ring-bin", "kaolu wheel", "kaolu-wheel", "kaolu-wheel-bin", "kao wheel", "kao-wheel", "kao-wheel-bin", "kaona wheel", "kaona-wheel"):
         return False, fg
     if should_skip_trigger(fg):
         return False, fg
@@ -1440,46 +1591,184 @@ def stop_recording_and_emit():
         emit({"ev": "record_stopped", "steps": steps})
 
 
-def stop_linux_macro():
-    STATE["macro_abort"] = True
-    if STATE["macro_running"]:
+class MacroRun:
+    """One macro being played, or a sequence played by the app, one command per step.
+    Once stopped it presses nothing any more, whatever it was doing."""
+
+    def __init__(self, sequence=0):
+        self.stop = threading.Event()
+        self.sequence = sequence
+        self.turn = threading.Lock()  # One step at a time.
+
+
+# Keys and mouse buttons held by macros, in the order they were pressed. The lock is kept
+# during the command, so that a release can never overtake the press it cancels.
+HELD_LOCK = threading.RLock()
+HELD_INPUTS = []
+
+
+def recorded_on_linux(steps):
+    """Recorded keys keep their name and their code. The codes are those of this system when
+    every name is the one the recorder gives to its code."""
+    keys = [s for s in steps if isinstance(s, dict) and s.get("type") in ("key_down", "key_up") and s.get("vk") is not None]
+    return all(s.get("key") == LINUX_CODE_TO_NAME.get(s["vk"], f"Key{s['vk']}") for s in keys)
+
+
+def linux_step_key(step, linux_codes):
+    """Key of a recorded step for xdotool: the same place on the keyboard when its code is known
+    (X counts from 8), whatever the layout; its name otherwise."""
+    code = step.get("vk")
+    return str(code + 8) if linux_codes and isinstance(code, int) else safe_xdo_key(step["key"])
+
+
+def xdo_key_label(name):
+    """Name of a key given to xdotool by its code."""
+    code = int(name) - 8 if len(name) > 1 and name.isdigit() else None
+    if code in (KEY_LEFTCTRL, KEY_RIGHTCTRL):
+        return "ctrl"
+    if code in (KEY_LEFTSHIFT, KEY_RIGHTSHIFT):
+        return "shift"
+    return LINUX_CODE_TO_NAME.get(code, name)
+
+
+def type_linux_text(run, text):
+    """Typed to its end before the next step. xdotool takes its time: a few characters at
+    once, so that a macro stopped meanwhile leaves no key half pressed."""
+    typing, text = linux_typing(text)
+    if not typing:
+        return
+    size = 12 if typing[:1] == ["xdotool"] else max(1, len(text))
+    for start in range(0, len(text), size):
+        if run.stop.is_set():
+            return
+        run_cmd([*typing, text[start:start + size]], timeout=5 + size * 0.06)
+
+
+def linux_press(run, kind, name, before=()):
+    """before: xdotool arguments played first, in the same command (pointer position)."""
+    with HELD_LOCK:
+        if run.stop.is_set() or STATE["input_sealed"]:
+            return
+        if (kind, name) not in HELD_INPUTS:
+            HELD_INPUTS.append((kind, name))
+        if kind == "key":
+            note_linux_copy_key(xdo_key_label(name), [xdo_key_label(n) for k, n in HELD_INPUTS if k == "key"])
+        send_linux_input(kind, name, True, before)
+
+
+def linux_release(kind, name, before=()):
+    with HELD_LOCK:
+        send_linux_input(kind, name, False, before)
+        if (kind, name) in HELD_INPUTS:
+            HELD_INPUTS.remove((kind, name))
+
+
+def send_linux_input(kind, name, down, before=()):
+    if kind == "key":
+        sub = "keydown" if down else "keyup"
+        run_cmd(["xdotool", sub, "--", name], timeout=1.0)
+    else:
+        run_cmd(["xdotool", *before, "mousedown" if down else "mouseup", name], timeout=1.0)
+
+
+def release_linux_inputs(leaving=False):
+    """Releases all that macros hold. leaving: nothing can be pressed after that."""
+    with HELD_LOCK:
+        if leaving:
+            STATE["input_sealed"] = True
+        for kind, name in reversed(list(HELD_INPUTS)):
+            linux_release(kind, name)
+
+
+def exit_linux_daemon(*_signal):
+    """The only way out of the process: no key or mouse button stays pressed behind it."""
+    run = STATE["macro_run"]
+    if run:
+        run.stop.set()
+    release_linux_inputs(leaving=True)
+    if STATE["inhibit_proc"]:
+        try:
+            STATE["inhibit_proc"].terminate()
+        except Exception:
+            pass
+    os._exit(0)
+
+
+def macro_active():
+    """True also between two steps of a sequence that is not finished."""
+    run = STATE["macro_run"]
+    return STATE["macro_running"] or bool(run and run.sequence and not run.stop.is_set())
+
+
+def stop_linux_macro(reason=""):
+    active = macro_active()
+    run = STATE["macro_run"]
+    if run:
+        run.stop.set()
+    release_linux_inputs()
+    STATE["macro_running"] = False
+    if active:
+        emit({"ev": "macro_state", "running": False, "macroId": STATE["active_macro_id"], "mode": "idle", "iteration": 0, "reason": reason})
+
+
+def end_linux_sequence(sequence):
+    """End of a sequence, unless a newer macro has already replaced it."""
+    run = STATE["macro_run"]
+    if run and run.sequence and run.sequence == sequence:
+        run.stop.set()
+        release_linux_inputs()
         STATE["macro_running"] = False
-        emit({"ev": "macro_state", "running": False, "macroId": STATE["active_macro_id"], "mode": "idle", "iteration": 0})
 
 
 def start_linux_macro_execution(obj: dict):
     macro_id = str(obj.get("macroId") or "macro")
     mode = str(obj.get("mode") or "once")
     if mode == "toggle_loop" and STATE["macro_running"] and STATE["active_macro_id"] == macro_id:
-        stop_linux_macro()
+        stop_linux_macro("toggled_off")
         return
-    stop_linux_macro()
+    # The app plays some sequences one step at a time: what a step holds is kept for the next one.
+    # Numbers grow from one sequence to the next: a late step of a stopped one is refused.
+    sequence = int(obj.get("sequence") or 0)
+    req_id = obj.get("reqId")
+    run = STATE["macro_run"]
+    if not sequence or sequence > STATE["last_sequence"]:
+        stop_linux_macro("superseded")
+        run = MacroRun(sequence)
+        STATE["last_sequence"] = max(sequence, STATE["last_sequence"])
+    elif run.sequence != sequence or run.stop.is_set():
+        emit({"ev": "macro_step_done", "reqId": req_id, "stopped": True})
+        return
     steps = obj.get("steps")
     if not isinstance(steps, list) or not steps:
+        if sequence:
+            emit({"ev": "macro_step_done", "reqId": req_id, "stopped": False})
         return
     repeat_count = max(1, int(obj.get("repeatCount") or 1))
     coord_mode = str(obj.get("coordMode") or "relative_cursor")
+    linux_codes = recorded_on_linux(steps)
 
-    STATE["macro_abort"] = False
-    STATE["macro_running"] = True
-    STATE["active_macro_id"] = macro_id
+    with HELD_LOCK:
+        STATE["macro_run"] = run
+        STATE["macro_running"] = True
+        STATE["active_macro_id"] = macro_id
 
     def _runner():
         sx, sy = get_cursor_pos()
         has_xdo = bool(shutil.which("xdotool"))
         iteration = 0
         btn_num_map = {"left": "1", "middle": "2", "right": "3"}
-        while not STATE["macro_abort"]:
+        while not run.stop.is_set():
             iteration += 1
-            emit({"ev": "macro_state", "running": True, "macroId": macro_id, "mode": mode, "iteration": iteration})
+            if not sequence:  # The app announces its sequences itself.
+                emit({"ev": "macro_state", "running": True, "macroId": macro_id, "mode": mode, "iteration": iteration})
             for step in steps:
-                if STATE["macro_abort"] or not isinstance(step, dict):
+                if run.stop.is_set() or not isinstance(step, dict):
                     break
                 stype = str(step.get("type") or "")
                 if stype == "delay":
                     ms = max(0, int(step.get("ms") if step.get("ms") is not None else (step.get("delayMs") or 100)))
                     if ms > 0:
-                        time.sleep(ms / 1000.0)
+                        run.stop.wait(ms / 1000.0)
                     continue
 
                 if coord_mode == "absolute" and isinstance(step.get("x"), (int, float)) and isinstance(step.get("y"), (int, float)):
@@ -1489,20 +1778,27 @@ def start_linux_macro_execution(obj: dict):
                     ty = sy + int(step.get("relCursorY") or 0)
 
                 if stype == "chord" and isinstance(step.get("keys"), list):
-                    send_linux_chord(step["keys"])
+                    send_linux_chord([str(k) for k in step["keys"]], wait=True)
                 elif stype == "key_tap" and step.get("key"):
-                    send_linux_chord([str(step["key"])])
+                    send_linux_chord([str(step["key"])], wait=True)
                 elif stype in ("key_down", "key_up") and step.get("key") and has_xdo:
-                    k = safe_xdo_key(step["key"])
-                    sub = "keydown" if stype == "key_down" else "keyup"
+                    k = linux_step_key(step, linux_codes)
                     if k is not None:
-                        subprocess.Popen(["xdotool", sub, "--", k.lower() if len(k) == 1 else k])
-                elif stype == "text" and step.get("text") and has_xdo:
-                    subprocess.Popen(["xdotool", "type", "--clearmodifiers", "--", str(step["text"])])
+                        if stype == "key_down":
+                            linux_press(run, "key", k)
+                        else:
+                            linux_release("key", k)
+                elif stype == "text" and step.get("text"):
+                    type_linux_text(run, str(step["text"]))
                 elif stype in ("mouse_click", "mouse_down", "mouse_up") and has_xdo:
                     bnum = btn_num_map.get(str(step.get("button") or "left").lower(), "1")
-                    sub = "click" if stype == "mouse_click" else ("mousedown" if stype == "mouse_down" else "mouseup")
-                    subprocess.Popen(["xdotool", "mousemove", str(tx), str(ty), sub, bnum])
+                    move = ["mousemove", str(tx), str(ty)]
+                    if stype == "mouse_down":
+                        linux_press(run, "button", bnum, move)
+                    elif stype == "mouse_up":
+                        linux_release("button", bnum, move)
+                    else:
+                        run_cmd(["xdotool", *move, "click", bnum], timeout=1.0)
                 elif stype == "mouse_move" and has_xdo:
                     subprocess.Popen(["xdotool", "mousemove", str(tx), str(ty)])
                 elif stype in ("wheel_v", "wheel_h") and has_xdo:
@@ -1514,8 +1810,8 @@ def start_linux_macro_execution(obj: dict):
                     subprocess.Popen(["xdotool", "click", bnum])
 
                 wait_ms = max(0, int(step.get("delayMs") if isinstance(step.get("delayMs"), (int, float)) else 20))
-                if wait_ms > 0 and not STATE["macro_abort"]:
-                    time.sleep(wait_ms / 1000.0)
+                if wait_ms > 0:
+                    run.stop.wait(wait_ms / 1000.0)
 
             if mode == "once":
                 break
@@ -1525,10 +1821,23 @@ def start_linux_macro_execution(obj: dict):
                 break
             time.sleep(0.015)
 
-        STATE["macro_running"] = False
-        emit({"ev": "macro_state", "running": False, "macroId": macro_id, "mode": "idle", "iteration": iteration})
+        with HELD_LOCK:
+            if run.stop.is_set():
+                return  # Released and announced by whoever stopped it.
+            if not sequence:
+                release_linux_inputs()
+            STATE["macro_running"] = False
+        if not sequence:
+            emit({"ev": "macro_state", "running": False, "macroId": macro_id, "mode": "idle", "iteration": iteration})
 
-    threading.Thread(target=_runner, daemon=True).start()
+    def _step_runner():
+        try:
+            with run.turn:
+                _runner()
+        finally:
+            emit({"ev": "macro_step_done", "reqId": req_id, "stopped": run.stop.is_set()})
+
+    threading.Thread(target=_step_runner if sequence else _runner, daemon=True).start()
 
 
 def start_evdev_listener():
@@ -1543,6 +1852,7 @@ def start_evdev_listener():
 
     if not devices:
         return False
+    STATE["input_watched"] = True
 
     num_key_map = {
         KEY_1 + i: str(i + 1) for i in range(9)
@@ -1580,6 +1890,10 @@ def start_evdev_listener():
                         elif code in (KEY_LEFTMETA, KEY_RIGHTMETA):
                             win_held = value > 0
 
+                        if ctrl_held and value == 1 and code not in mod_codes and code < BTN_LEFT:
+                            STATE["user_copy_key_at"] = time.monotonic()
+                        if code in (BTN_LEFT, BTN_RIGHT) and value == 0 and not STATE["wheel_open"]:
+                            STATE["user_click_at"] = time.monotonic()
                         if code == BTN_LEFT:
                             STATE["left_btn_down"] = value > 0
                             if value == 0 and STATE["drop_drag_active"] and STATE["wheel_open"]:
@@ -1620,8 +1934,8 @@ def start_evdev_listener():
                                     })
                             continue
 
-                        if STATE["macro_running"] and code == KEY_ESC and value == 1:
-                            stop_linux_macro()
+                        if code == KEY_ESC and value == 1 and macro_active():
+                            stop_linux_macro("emergency_escape")
                             continue
 
                         if STATE["capturing_trigger"] and value == 1:
@@ -1790,8 +2104,9 @@ def start_evdev_listener():
                                 else:
                                     STATE["virtual_dy"] += float(value)
                                 dist = math.hypot(STATE["virtual_dx"], STATE["virtual_dy"])
-                                if dist > 520.0:
-                                    scale = 520.0 / dist
+                                max_radius = 520.0 * STATE["screen_scale"]
+                                if dist > max_radius:
+                                    scale = max_radius / dist
                                     STATE["virtual_dx"] *= scale
                                     STATE["virtual_dy"] *= scale
                                 now = time.perf_counter()
@@ -1821,6 +2136,8 @@ def start_clipboard_watcher():
         last_stamp = ""
         while True:
             time.sleep(0.45)
+            if STATE["late_watch"]:
+                continue
             try:
                 types_list = ""
                 if has_xclip and os.environ.get("DISPLAY"):
@@ -1834,6 +2151,8 @@ def start_clipboard_watcher():
                     continue
                 if stamp and stamp != last_stamp:
                     last_stamp = stamp
+                    if stamp == STATE["late_answer"]:
+                        continue  # Not copied by the user, and being taken back.
                     low_t = (types_list or "").lower()
                     is_conf = ("x-kde-passwordmanagerhint" in low_t) or ("org.nspasteboard.concealedtype" in low_t)
                     emit({"ev": "clipboard_changed", "confidential": is_conf})
@@ -1854,12 +2173,7 @@ def start_parent_watchdog(parent_pid: int):
                 os.kill(parent_pid, 0)
             except OSError as exc:
                 if exc.errno == errno.ESRCH:
-                    if STATE["inhibit_proc"]:
-                        try:
-                            STATE["inhibit_proc"].terminate()
-                        except Exception:
-                            pass
-                    os._exit(0)
+                    exit_linux_daemon()
 
     threading.Thread(target=_watch, daemon=True).start()
 
@@ -1990,6 +2304,8 @@ def handle_command(obj: dict):
             STATE["wheel_locked"] = bool(obj["locked"])
         if "typingInTool" in obj:
             STATE["typing_in_tool"] = bool(obj["typingInTool"])
+        if isinstance(obj.get("screenScale"), (int, float)):
+            STATE["screen_scale"] = max(1.0, min(5.0, float(obj["screenScale"])))
         if not STATE["wheel_open"]:
             STATE["wheel_locked"] = False
             STATE["typing_in_tool"] = False
@@ -2014,7 +2330,9 @@ def handle_command(obj: dict):
     elif cmd == "run_macro":
         start_linux_macro_execution(obj)
     elif cmd == "stop_macro":
-        stop_linux_macro()
+        stop_linux_macro("manual_stop")
+    elif cmd == "release_macro_inputs":
+        end_linux_sequence(int(obj.get("sequence") or 0))
     elif cmd == "emit_bind_key":
         key_to_bind = str(obj.get("key") or "F14")
         delay_sec = max(1, min(10, int(obj.get("seconds") or 3)))
@@ -2130,23 +2448,32 @@ def handle_command(obj: dict):
     elif cmd == "type_text":
         txt = obj.get("text", "")
         if txt:
-            if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wtype"):
-                subprocess.Popen(["wtype", "--", txt])
-            elif shutil.which("xdotool"):
-                subprocess.Popen(["xdotool", "type", "--clearmodifiers", "--", txt])
-            elif shutil.which("ydotool"):
-                subprocess.Popen(["ydotool", "type", "--", txt])
+            typing, txt = linux_typing(txt)
+            if typing:
+                subprocess.Popen([*typing, txt])
     elif cmd == "paste_to_target":
         wid = int(obj.get("hwnd") or 0)
         if wid > 0 and shutil.which("xdotool"):
             run_cmd(["xdotool", "windowactivate", "--sync", str(wid)], timeout=0.4)
         send_linux_chord(["Ctrl", "v"])
     elif cmd == "copy_from_target":
-        wid = int(obj.get("hwnd") or 0)
-        if wid > 0 and shutil.which("xdotool"):
-            run_cmd(["xdotool", "windowactivate", "--sync", str(wid)], timeout=0.35)
-        send_linux_chord(["Ctrl", "c"])
-        emit({"ev": "copy_sent", "reqId": req_id})
+        def _copy_worker():
+            result = {"changed": None}
+            try:
+                result = copy_from_linux_target(obj)
+            finally:
+                emit({"ev": "copy_sent", "reqId": req_id, **result})
+
+        threading.Thread(target=_copy_worker, daemon=True).start()
+    elif cmd == "await_late_copy":
+        def _late_worker():
+            result = {"changed": False, "byUser": False}
+            try:
+                result = await_linux_late_copy(obj)
+            finally:
+                emit({"ev": "late_copy", "reqId": req_id, **result})
+
+        threading.Thread(target=_late_worker, daemon=True).start()
     elif cmd == "snap_window":
         snap_active_window(obj.get("mode", "left"))
     elif cmd == "toggle_topmost":
@@ -2199,7 +2526,7 @@ def handle_command(obj: dict):
         if enabled:
             if not STATE["inhibit_proc"] and shutil.which("systemd-inhibit"):
                 STATE["inhibit_proc"] = subprocess.Popen(
-                    ["systemd-inhibit", "--what=idle:sleep", "--who=Kaona Wheel", "--why=Keep-Awake", "sleep", "infinity"],
+                    ["systemd-inhibit", "--what=idle:sleep", "--who=Kaolu Ring", "--why=Keep-Awake", "sleep", "infinity"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -2249,13 +2576,7 @@ def handle_command(obj: dict):
         fg["reqId"] = req_id
         emit(fg)
     elif cmd == "quit":
-        stop_linux_macro()
-        if STATE["inhibit_proc"]:
-            try:
-                STATE["inhibit_proc"].terminate()
-            except Exception:
-                pass
-        sys.exit(0)
+        exit_linux_daemon()
 
 
 def main():
@@ -2266,6 +2587,7 @@ def main():
             parent_pid = int(sys.argv[idx + 1])
             STATE["parent_pid"] = parent_pid
 
+    signal.signal(signal.SIGTERM, exit_linux_daemon)
     start_parent_watchdog(parent_pid)
     start_clipboard_watcher()
 
@@ -2287,6 +2609,7 @@ def main():
             handle_command(json.loads(line))
         except Exception:
             pass
+    exit_linux_daemon()
 
 
 if __name__ == "__main__":

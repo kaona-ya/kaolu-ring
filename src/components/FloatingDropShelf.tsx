@@ -5,6 +5,7 @@ import { haptics } from "../core/haptics";
 import { KaonaIcon } from "../core/icons";
 import { applyDocumentLocale, resolveLocale, t } from "../core/i18n";
 import { tp } from "../core/i18nPanels";
+import { ST } from "../core/i18nStudio";
 
 function formatBytes(bytes: number, locale: SupportedLocale): string {
   const isFr = locale === "fr";
@@ -215,7 +216,7 @@ export const FloatingDropShelf: React.FC = () => {
               <div className="text-xs font-semibold text-[var(--k-fg)] leading-tight truncate">
                 {tp(locale, "shelf.title")}
               </div>
-              <div className="text-[10px] text-[var(--k-dim)] leading-tight truncate">
+              <div className="text-[11px] text-[var(--k-dim)] leading-tight truncate">
                 {feedback
                   ? feedback
                   : state.files.length === 0
@@ -275,10 +276,10 @@ export const FloatingDropShelf: React.FC = () => {
           {state.files.length === 0 ? (
             <div className="h-full min-h-[112px] rounded-xl border border-dashed border-[var(--k-line-strong)] bg-[var(--k-panel)] flex flex-col items-center justify-center text-center px-4 py-3 gap-1.5">
               <KaonaIcon name="FolderOpen" size={20} className="text-[var(--k-accent)] opacity-85" />
-              <div className="text-[11.5px] font-medium text-[var(--k-fg)]">
+              <div className="text-xs font-medium text-[var(--k-fg)]">
                 {tp(locale, "shelf.dropZoneTitle")}
               </div>
-              <div className="text-[10px] text-[var(--k-dim)] leading-snug">
+              <div className="text-[11px] text-[var(--k-dim)] leading-snug">
                 {tp(locale, "shelf.dropZoneSub")}
               </div>
             </div>
@@ -306,10 +307,10 @@ export const FloatingDropShelf: React.FC = () => {
                   )}
 
                   <div className="min-w-0 flex-1 pointer-events-none">
-                    <div className="text-[11.5px] font-medium text-[var(--k-fg)] truncate">
+                    <div className="text-xs font-medium text-[var(--k-fg)] truncate">
                       {item.name}
                     </div>
-                    <div className="text-[10px] font-mono text-[var(--k-dim)] truncate">
+                    <div className="text-[11px] font-mono text-[var(--k-dim)] truncate">
                       {formatBytes(item.size, locale)}
                     </div>
                   </div>
@@ -324,7 +325,7 @@ export const FloatingDropShelf: React.FC = () => {
                         filePath: item.path,
                         mode: "localsend",
                       });
-                      flashFeedback(res.message || "LocalSend");
+                      flashFeedback(res.message || res.error || "LocalSend");
                     }}
                     className="w-6 h-6 rounded-md hover:bg-[var(--k-surface)] flex items-center justify-center text-[var(--k-muted)] hover:text-[var(--k-accent)] cursor-pointer"
                     title="LocalSend"
@@ -339,7 +340,7 @@ export const FloatingDropShelf: React.FC = () => {
                       flashFeedback(item.name);
                     }}
                     className="w-6 h-6 rounded-md hover:bg-[var(--k-surface)] flex items-center justify-center text-[var(--k-muted)] hover:text-[var(--k-fg)] cursor-pointer"
-                    title="Copy Path"
+                    title={ST(locale, "ui.copyPath")}
                   >
                     <KaonaIcon name="Copy" size={11.5} />
                   </button>
@@ -367,7 +368,7 @@ export const FloatingDropShelf: React.FC = () => {
             <div
               draggable
               onDragStart={(e) => handleNativeOutboundDrag(e, allPaths)}
-              className="w-full k-btn-accent py-1.5 px-3 rounded-xl text-[11.5px] font-semibold flex items-center justify-center gap-1.5 cursor-grab active:cursor-grabbing select-none"
+              className="w-full k-btn-accent py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-grab active:cursor-grabbing select-none"
               title={tp(locale, "shelf.dragOutHint")}
             >
               <KaonaIcon name="ExternalLink" size={12.5} />

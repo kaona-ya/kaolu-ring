@@ -28,8 +28,8 @@ export function releaseNoteBullets(notes: string | null | undefined): string[] {
   const parts: string[] = [];
   for (const raw of block) {
     let l = raw.replace(/^[•*\-–—]\s*/, "");
-    // "Kaona Wheel 2.5.10 : a ; b" -> "a ; b"
-    l = l.replace(/^Kaona Wheel\s+v?\d+\.\d+\.\d+\s*[:：]\s*/i, "");
+    // "Kaolu Ring 2.5.10 : a ; b" -> "a ; b"
+    l = l.replace(/^(?:Kaolu Ring|Kao(?:lu|na)? Wheel)\s+v?\d+\.\d+\.\d+\s*[:：]\s*/i, "");
     for (const p of l.split(/\s*;\s+|\s+;\s*/)) {
       const s = p.trim();
       if (s) parts.push(s.charAt(0).toUpperCase() + s.slice(1));

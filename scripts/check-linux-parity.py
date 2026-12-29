@@ -59,11 +59,11 @@ PACTL_SINKS = """Sink #53
 Sink #71
 \tState: RUNNING
 \tName: bluez_output.AA_BB_CC_DD_EE_01.1
-\tDescription: Lucas’s WH-1000XM4
+\tDescription: Nora’s WH-1000XM4
 \tProperties:
 \t\tapi.bluez5.address = "AA:BB:CC:DD:EE:01"
 \t\tdevice.bus = "bluetooth"
-\t\tdevice.description = "Lucas’s WH-1000XM4"
+\t\tdevice.description = "Nora’s WH-1000XM4"
 Sink #72
 \tState: IDLE
 \tName: bluez_sink.AA_BB_CC_DD_EE_02.headset_head_unit
@@ -71,14 +71,14 @@ Sink #72
 """
 
 PAIRED = """[NEW] Controller 00:11:22:33:44:55 host [default]
-Device AA:BB:CC:DD:EE:01 Lucas's WH-1000XM4
-Device AA:BB:CC:DD:EE:03 Lucas's WH-1000XM4 Spare
-Device AA:BB:CC:DD:EE:04 Lucas's Keyboard
-Device -x:file Lucas's injected
+Device AA:BB:CC:DD:EE:01 Nora's WH-1000XM4
+Device AA:BB:CC:DD:EE:03 Nora's WH-1000XM4 Spare
+Device AA:BB:CC:DD:EE:04 Nora's Keyboard
+Device -x:file Nora's injected
 """
 
 INFO_DISCONNECTED_AUDIO = """Device AA:BB:CC:DD:EE:03 (public)
-\tName: Lucas's WH-1000XM4 Spare
+\tName: Nora's WH-1000XM4 Spare
 \tIcon: audio-headset
 \tConnected: no
 \tUUID: Audio Sink                (0000110b-0000-1000-8000-00805f9b34fb)
@@ -119,12 +119,12 @@ def test_bluetooth(ns):
         ("bluetoothctl", "info", "AA:BB:CC:DD:EE:03"): INFO_DISCONNECTED_AUDIO,
         ("bluetoothctl", "info", "AA:BB:CC:DD:EE:04"): INFO_KEYBOARD,
     })
-    out = ns["describe_linux_bluetooth_outputs"]("Lucas's WH-1000XM4", run=run, which=which_only("pactl", "bluetoothctl"))
+    out = ns["describe_linux_bluetooth_outputs"]("Nora's WH-1000XM4", run=run, which=which_only("pactl", "bluetoothctl"))
     assert [(o["id"], o["state"], o["source"]) for o in out] == [
         ("bluez_output.AA_BB_CC_DD_EE_01.1", 1, "pactl"),
         ("AA:BB:CC:DD:EE:03", 8, "bluetoothctl"),
     ], out
-    assert out[0]["isDefault"] is True and out[0]["running"] is True and out[0]["name"] == "Lucas’s WH-1000XM4", "curly apostrophe matched"
+    assert out[0]["isDefault"] is True and out[0]["running"] is True and out[0]["name"] == "Nora’s WH-1000XM4", "curly apostrophe matched"
     for o in out:
         assert set(("name", "state", "score", "ksReachable")) <= set(o), "same keys as Windows"
         assert o["ksReachable"] is False
@@ -146,7 +146,7 @@ def test_bluetooth(ns):
     ]
     listed = ns["list_linux_bluetooth_outputs"](outs, sinks)
     assert [(d["id"], d["name"], d["connected"], d["isDefault"]) for d in listed] == [
-        ("bluez_output.AA_BB_CC_DD_EE_01.1", "Lucas’s WH-1000XM4", True, True),
+        ("bluez_output.AA_BB_CC_DD_EE_01.1", "Nora’s WH-1000XM4", True, True),
         ("bluez_sink.AA_BB_CC_DD_EE_02.headset_head_unit", "Bose QC Headset", True, False),
     ], listed
     fallback = ns["list_linux_bluetooth_outputs"](outs, [])
@@ -158,7 +158,7 @@ def test_bluetooth(ns):
     find = ns["find_linux_sink_id"]
     assert find("given", "x", outs, sinks) == "given"
     assert find("", "bluez_output.AA_BB", outs, sinks) == "bluez_output.AA_BB_CC_DD_EE_01.1", "former match on the sink name"
-    assert find("", "Lucas's WH-1000XM4", outs, sinks) == "bluez_output.AA_BB_CC_DD_EE_01.1", "new match on the description"
+    assert find("", "Nora's WH-1000XM4", outs, sinks) == "bluez_output.AA_BB_CC_DD_EE_01.1", "new match on the description"
     assert find("", "", outs, sinks) == "" and find("", "absent", outs, sinks) == ""
 
 

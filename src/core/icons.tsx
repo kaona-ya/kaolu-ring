@@ -133,6 +133,14 @@ import {
   ZoomIn,
   ZoomOut,
   type LucideProps,
+  ChevronDown,
+  ChevronUp,
+  CircleDot,
+  Crosshair,
+  FastForward,
+  Gauge,
+  MousePointer,
+  Rewind,
 } from "lucide-react";
 
 export const ICON_MAP: Record<string, React.ComponentType<LucideProps>> = {
@@ -271,6 +279,14 @@ export const ICON_MAP: Record<string, React.ComponentType<LucideProps>> = {
   Zap,
   ZoomIn,
   ZoomOut,
+  ChevronDown,
+  ChevronUp,
+  CircleDot,
+  Crosshair,
+  FastForward,
+  Gauge,
+  MousePointer,
+  Rewind,
 };
 
 export const ICON_NAMES = Object.keys(ICON_MAP);

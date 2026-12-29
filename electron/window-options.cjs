@@ -1,4 +1,4 @@
-// Options of Kaona Wheel's three windows (overlay, Studio, drop shelf), their
+// Options of Kaolu Ring's three windows (overlay, Studio, drop shelf), their
 // icon and how they load the app page. Pure functions: main.cjs keeps the
 // window objects themselves, this module only says how they are built, so the
 // security-relevant parts can be tested without Electron.
@@ -64,19 +64,32 @@ function overlayWindowOptions(bounds, preloadPath) {
 const STUDIO_BACKGROUND = "#101117";
 
 /**
+ * Size of the Studio, never larger than the screen: a Full HD screen at 200 % leaves 960 × 520.
+ * @param workAreas work area of each screen, the one the window opens on first
+ */
+function studioWindowSize(workAreas) {
+  const sizes = workAreas.filter((a) => a && a.width > 0 && a.height > 0);
+  const smallest = (side, wanted) => Math.min(wanted, ...sizes.map((a) => a[side]));
+  const first = sizes[0] || { width: Infinity, height: Infinity };
+  return {
+    width: Math.min(1300, first.width),
+    height: Math.min(840, first.height),
+    minWidth: smallest("width", 1060),
+    minHeight: smallest("height", 680),
+  };
+}
+
+/**
  * Studio (settings) window. One set of window buttons only, on every platform
  * (macOS included): frameless, no titleBarStyle, so macOS draws no traffic
  * lights at top left; the page draws minimize/maximize/close at top right.
  */
-function studioWindowOptions({ iconPath, preloadPath, platform = process.platform }) {
+function studioWindowOptions({ iconPath, preloadPath, platform = process.platform, workAreas = [] }) {
   // Windows 10 draws no rounded corner on a frameless window: the Studio is transparent there
   // and the page draws the rounded shape (and its own resize handles, see window-ipc.cjs).
   const roundedByPage = platform === "win32";
   return {
-    width: 1300,
-    height: 840,
-    minWidth: 1060,
-    minHeight: 680,
+    ...studioWindowSize(workAreas),
     frame: false,
     minimizable: true,
     maximizable: true,

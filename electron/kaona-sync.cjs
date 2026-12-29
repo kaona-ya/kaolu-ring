@@ -6,12 +6,14 @@ const configGuard = require("./config-guard.cjs");
 
 const localSecrets = require("./local-secrets.cjs");
 const { createBrowserSignIn } = require("./kaona-browser-signin.cjs");
+const { DEFAULT_CONFIG } = require("./default-config.cjs");
+const ledger = require("./sync-ledger.cjs");
 
-const { getServices } = require("./services.cjs");
+const { getServices, servicesEnv } = require("./services.cjs");
 
 /**
- * The server comes from the services configuration. KAONA_API_URL may point the app at
- * another one (development, tests), but only over HTTPS, or plain HTTP on this machine.
+ * The server comes from the services configuration. In development and tests, KAONA_API_URL may
+ * point the app at another one, but only over HTTPS, or plain HTTP on this machine.
  * Any other value, or no configured server at all, disables Cloud Sync.
  */
 function resolveApiBase(envValue, configured = getServices().apiBase) {
@@ -26,21 +28,21 @@ function resolveApiBase(envValue, configured = getServices().apiBase) {
   return null;
 }
 
-const DEFAULT_API_BASE = resolveApiBase(process.env.KAONA_API_URL);
-// Kaona Wheel only ever uses its own Kaona ID session (userData/kaona-session.json,
+const DEFAULT_API_BASE = resolveApiBase(servicesEnv().KAONA_API_URL);
+// Kaolu Ring only ever uses its own Kaolu Account session (userData/kaona-session.json,
 // signed in from Wheel). It never reads the session files or databases of the
-// other Kaona apps, so one app never reuses another app's token.
+// other Kaolu apps, so one app never reuses another app's token.
 const FORBIDDEN_KEY_RE = /key|token|secret|password|passwd|session|salt|cookie/i;
 const VALID_KEY_RE = /^[a-z][a-zA-Z0-9:_.-]{0,63}$/;
 const MAX_ENTRY_BYTES = 15200; // Strictly under kaona-api's 16384-byte per-key limit
 const MAX_BATCH_BYTES = 40000; // Strictly under kaona-api's 64KB body limit
-// A Kaona ID answer is a few kilobytes: anything past this is refused, unread.
+// A Kaolu Account answer is a few kilobytes: anything past this is refused, unread.
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 /** Reads a fetch Response as text, refusing more than `maxBytes` (header first, then bytes read). */
 async function readResponseTextCapped(res, maxBytes = MAX_RESPONSE_BYTES) {
   const tooLarge = () => {
-    const err = new Error("Réponse de Kaona Cloud trop volumineuse.");
+    const err = new Error("Réponse du compte Kaolu trop volumineuse.");
     err.code = "RESPONSE_TOO_LARGE";
     return err;
   };
@@ -319,6 +321,32 @@ function buildCloudEntriesFromConfig(config, plat = process.platform) {
   return entries;
 }
 
+/** The two lists synced as one entry each: where they live in the settings, how a received item is cleaned. */
+const SYNCED_LISTS = {
+  "wheel.snippets": { field: "snippets", clean: (item) => configGuard.sanitizeSnippets([item])[0] },
+  "wheel.macros": { field: "macros", clean: (item) => configGuard.sanitizeMacros([item])[0] },
+};
+
+/** What the user makes in the app (wheels, snippets, macros), as opposed to options. */
+function isContentKey(key) {
+  return Boolean(SYNCED_LISTS[key]) || (key.startsWith("wheel.p.") && key !== "wheel.p.index");
+}
+
+/**
+ * Keys this device holds and cannot send (too large for one entry, or past the number of
+ * profiles sent). The account's version, necessarily another one, must not replace them.
+ */
+function findUnsendableKeys(config, entries) {
+  const out = new Set();
+  for (const [key, { field }] of Object.entries(SYNCED_LISTS)) {
+    if (!entries[key] && Array.isArray(config[field]) && config[field].length > 0) out.add(key);
+  }
+  for (const prof of Array.isArray(config.profiles) ? config.profiles : []) {
+    if (prof && prof.id && !entries[profileCloudKey(prof.id)]) out.add(profileCloudKey(prof.id));
+  }
+  return out;
+}
+
 /**
  * Keys whose content looks like a secret (API key, private key, JWT). They are
  * neither uploaded nor downloaded: since snippets and macros are replaced
@@ -371,6 +399,9 @@ const ANONYMOUS = Symbol("anonymous");
 function createKaonaCloudSync({
   app,
   getConfig,
+  // False while getConfig() is only a stand-in for settings that cannot be read yet:
+  // nothing is sent, merged nor marked as changed until then.
+  isConfigReady = () => true,
   applyMergedConfig,
   onStateChanged,
   safeStorage,
@@ -386,16 +417,36 @@ function createKaonaCloudSync({
   const metaFile = path.join(userDataDir, "kaona-sync-meta.json");
 
   let session = null; // { token, user, expiresAt, signedInAt }
-  // consentAt: when the user agreed, in Kaona Wheel, to sync this device.
-  // Stored locally only; a session adopted from another Kaona app has none.
+  // consentAt: when the user agreed, in Kaolu Ring, to sync this device with
+  // the account lastAccountId. Stored locally only; it never holds for another
+  // account, and a new session starts without it.
+  // declinedAccountId: the account the user refused to sync with. It stays
+  // signed in, nothing is synced and the question does not come back.
+  // timestamps, prints: per setting, the date of its last change and what it
+  // held then, so that a change dates that setting and no other. printsFrom: the
+  // app version that took the prints (another one may write the same settings
+  // differently: that is not a change by the user).
+  // lists: the snippets and macros last agreed on with the account ({ id: print }).
+  // syncedAccountId: the account those dates and lists are about.
   let syncMeta = {
     timestamps: {},
+    prints: {},
+    printsFrom: null,
+    lists: {},
     lastSyncedAt: null,
     lastError: null,
-    lastConfigHash: "",
+    lastErrorCode: null,
     consentAt: null,
+    lastAccountId: null,
+    declinedAccountId: null,
+    syncedAccountId: null,
     withheldKeys: [],
   };
+  // First sync with an account that already holds settings: the user says which
+  // ones to keep. Nothing is changed on either side before the answer.
+  let firstSyncQuestion = null; // { accountAt }
+  let firstSyncAnswer = null; // "account" | "device"
+  let printsReady = false;
   let syncing = false;
   let pushTimer = null;
   let periodicTimer = null;
@@ -421,6 +472,7 @@ function createKaonaCloudSync({
   async function loadLocalFiles() {
     let comeBack = false;
     try {
+      await localSecrets.discardUnsealedFile(sessionFile, safeStorage);
       const read = await localSecrets.readSealedJsonFile(sessionFile, safeStorage);
       const parsed = read && read.value;
       // A sign-in completed while the file was being decrypted wins.
@@ -444,8 +496,15 @@ function createKaonaCloudSync({
             timestamps: parsed.timestamps && typeof parsed.timestamps === "object" ? parsed.timestamps : {},
             lastSyncedAt: typeof parsed.lastSyncedAt === "number" ? parsed.lastSyncedAt : null,
             lastError: null,
-            lastConfigHash: typeof parsed.lastConfigHash === "string" ? parsed.lastConfigHash : "",
+            lastErrorCode: null,
+            prints: plainObject(parsed.prints),
+            printsFrom: typeof parsed.printsFrom === "string" ? parsed.printsFrom : null,
+            lists: plainObject(parsed.lists),
             consentAt: typeof parsed.consentAt === "string" ? parsed.consentAt : null,
+            lastAccountId: typeof parsed.lastAccountId === "string" ? parsed.lastAccountId : null,
+            declinedAccountId: typeof parsed.declinedAccountId === "string" ? parsed.declinedAccountId : null,
+            syncedAccountId:
+              typeof parsed.syncedAccountId === "string" ? parsed.syncedAccountId : accountSyncedBefore(parsed),
             withheldKeys: [],
           };
         }
@@ -459,6 +518,94 @@ function createKaonaCloudSync({
       saveSessionFile();
       saveMetaFile();
     }
+    // An agreement holds only for the account it was given for.
+    if (session && syncMeta.consentAt && !isLastAccount(session.user)) {
+      syncMeta.consentAt = null;
+      saveMetaFile();
+    }
+    printsReady = false;
+    notePrints();
+  }
+
+  function plainObject(value) {
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  }
+
+  /** File from a version that did not name the account: the open session's, when it is the one that synced last. */
+  function accountSyncedBefore(parsed) {
+    const signedInAt = session ? Date.parse(session.signedInAt) : NaN;
+    return Number.isFinite(signedInAt) && Number(parsed.lastSyncedAt) >= signedInAt ? accountId(session.user) : null;
+  }
+
+  function appVersion() {
+    return typeof app.getVersion === "function" ? String(app.getVersion()) : "";
+  }
+
+  /**
+   * Once per launch, as soon as the settings are read: what changed since the last prints is dated.
+   * Without prints from this version, nothing says what changed: the settings are taken as they are.
+   */
+  function notePrints() {
+    if (printsReady || !isConfigReady()) return;
+    printsReady = true;
+    if (syncMeta.printsFrom === appVersion()) {
+      dateChanges(buildCloudEntriesFromConfig(getConfig()));
+    } else {
+      takePrints(buildCloudEntriesFromConfig(getConfig()));
+      saveMetaFile();
+    }
+  }
+
+  function takePrints(entries) {
+    syncMeta.prints = ledger.printsOf(entries);
+    syncMeta.printsFrom = appVersion();
+  }
+
+  /** Dates the settings whose content changed, and only those. False when none did. */
+  function dateChanges(entries) {
+    const changed = ledger.changedKeys(ledger.printsOf(entries), syncMeta.prints);
+    if (changed.length === 0) return false;
+    const at = Date.now();
+    for (const k of changed) syncMeta.timestamps[k] = ledger.dateAfter(at, syncMeta.timestamps[k]);
+    takePrints(entries);
+    saveMetaFile();
+    return true;
+  }
+
+  function accountId(user) {
+    return user && user.id ? String(user.id) : null;
+  }
+
+  function isLastAccount(user) {
+    const id = accountId(user);
+    return id !== null && id === syncMeta.lastAccountId;
+  }
+
+  /** The only place where the agreement to sync is recorded: the user's answer. */
+  function recordConsent() {
+    syncMeta.consentAt = new Date().toISOString();
+    syncMeta.lastAccountId = accountId(session.user);
+    syncMeta.declinedAccountId = null;
+    saveMetaFile();
+  }
+
+  /** The question is still open: a session, neither agreed to nor refused. */
+  function needsConsent() {
+    if (!session || !session.token || syncMeta.consentAt) return false;
+    const id = accountId(session.user);
+    return id === null || id !== syncMeta.declinedAccountId;
+  }
+
+  /** The session is closed: the next one is asked again. */
+  function forgetAnswer() {
+    syncMeta.consentAt = null;
+    syncMeta.declinedAccountId = null;
+    forgetFirstSync();
+  }
+
+  function forgetFirstSync() {
+    firstSyncQuestion = null;
+    firstSyncAnswer = null;
   }
 
   function saveSessionFile() {
@@ -468,7 +615,7 @@ function createKaonaCloudSync({
       if (!session) {
         localSecrets.deleteSealedJsonFile(sessionFile);
       } else {
-        localSecrets.writeSealedJsonFile(sessionFile, session, safeStorage);
+        localSecrets.writeSealedOnlyJsonFile(sessionFile, session, safeStorage);
       }
     } catch {}
   }
@@ -481,9 +628,14 @@ function createKaonaCloudSync({
         JSON.stringify(
           {
             timestamps: syncMeta.timestamps,
+            prints: syncMeta.prints,
+            printsFrom: syncMeta.printsFrom,
+            lists: syncMeta.lists,
             lastSyncedAt: syncMeta.lastSyncedAt,
-            lastConfigHash: syncMeta.lastConfigHash,
             consentAt: syncMeta.consentAt,
+            lastAccountId: syncMeta.lastAccountId,
+            declinedAccountId: syncMeta.declinedAccountId,
+            syncedAccountId: syncMeta.syncedAccountId,
           },
           null,
           2
@@ -493,7 +645,7 @@ function createKaonaCloudSync({
     } catch {}
   }
 
-  // Kaona ID role (personal features shown to the administrator only). Fails
+  // Kaolu Account role (personal features shown to the administrator only). Fails
   // closed: false until /v1/auth/me says otherwise for the current session,
   // and never saved on disk.
   let accountIsAdmin = false;
@@ -530,6 +682,12 @@ function createKaonaCloudSync({
       const me = await apiRequest("GET", "/v1/auth/me");
       if (!session || session.token !== token) return;
       roleCheckedToken = token;
+      // The session's end moves each time it is used: the file keeps the server's date, read at the next launch.
+      const end = expiryMs(me && me.session && me.session.expiresAt);
+      if (end !== null && end !== session.expiresAt) {
+        session.expiresAt = end;
+        saveSessionFile();
+      }
       const next = readAccountIsAdmin(me);
       if (next !== accountIsAdmin) {
         accountIsAdmin = next;
@@ -561,11 +719,14 @@ function createKaonaCloudSync({
         : null,
       autoSync,
       syncing,
-      needsConsent: Boolean(session && session.token && !syncMeta.consentAt),
+      needsConsent: needsConsent(),
+      syncOn: Boolean(session && session.token && syncMeta.consentAt),
+      firstSyncQuestion,
       withheldCount: syncMeta.withheldKeys.length,
       cloudDisabled: !DEFAULT_API_BASE,
       lastSyncAt: syncMeta.lastSyncedAt ? new Date(syncMeta.lastSyncedAt).toISOString() : null,
       lastError: syncMeta.lastError || null,
+      lastErrorCode: syncMeta.lastError ? syncMeta.lastErrorCode : null,
       // Code, approval page and error reason only: never a token (poll or session).
       ...browserSignIn.getState(),
     };
@@ -585,7 +746,7 @@ function createKaonaCloudSync({
     if (body !== undefined) headers["Content-Type"] = "application/json";
 
     if (!DEFAULT_API_BASE) {
-      throw new Error("Kaona Cloud désactivé : KAONA_API_URL invalide (HTTPS requis).");
+      throw new Error("Compte Kaolu désactivé : KAONA_API_URL invalide (HTTPS requis).");
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 10000);
@@ -618,7 +779,7 @@ function createKaonaCloudSync({
   function deviceLabel() {
     const host = os.hostname() || "PC";
     const plat = process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "macOS" : "Linux";
-    return `Kaona Wheel (${plat} · ${host})`.slice(0, 80);
+    return `Kaolu Ring (${plat} · ${host})`.slice(0, 80);
   }
 
   async function requestMagicLink(email) {
@@ -661,7 +822,7 @@ function createKaonaCloudSync({
     }
   }
 
-  /** A new Kaona ID session, from the e-mail code or from the browser approval. */
+  /** A new Kaolu Account session, from the e-mail code or from the browser approval. */
   function adoptSession(res) {
     const previous = session && session.token;
     session = {
@@ -672,7 +833,9 @@ function createKaonaCloudSync({
       format: SESSION_FORMAT,
     };
     syncMeta.lastError = null;
-    syncMeta.consentAt = new Date().toISOString();
+    if (!isLastAccount(res.user)) syncMeta.consentAt = null;
+    if (accountId(res.user) === null) syncMeta.syncedAccountId = null;
+    forgetFirstSync();
     saveSessionFile();
     saveMetaFile();
     emitState();
@@ -701,7 +864,7 @@ function createKaonaCloudSync({
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = null;
     syncMeta.lastError = null;
-    syncMeta.consentAt = null;
+    forgetAnswer();
     saveSessionFile();
     saveMetaFile();
     emitState();
@@ -710,16 +873,9 @@ function createKaonaCloudSync({
   }
 
   function markLocalConfigChanged(config) {
-    const entries = buildCloudEntriesFromConfig(config);
-    const hash = crypto.createHash("sha1").update(JSON.stringify(entries)).digest("hex");
-    if (hash === syncMeta.lastConfigHash) return;
-
-    const now = Date.now();
-    for (const k of Object.keys(entries)) {
-      syncMeta.timestamps[k] = now;
-    }
-    syncMeta.lastConfigHash = hash;
-    saveMetaFile();
+    // Before the first prints, the change is seen when they are compared (notePrints).
+    if (!isConfigReady() || !printsReady) return;
+    if (!dateChanges(buildCloudEntriesFromConfig(config))) return;
 
     if (session && session.token && syncMeta.consentAt && config?.settings?.kaonaCloudAutoSync !== false) {
       schedulePush(2000);
@@ -734,7 +890,17 @@ function createKaonaCloudSync({
     }, delayMs);
   }
 
-  async function putEntriesInBatches(toPut) {
+  async function putEntriesInBatches(toPut, sessionAtStart) {
+    const put = async (values) => {
+      if (session !== sessionAtStart) throw new Error("La session a changé pendant la synchronisation.");
+      const res = await apiRequest("PUT", "/v1/me/settings", { values });
+      // The account keeps its own date when this computer's clock is ahead: it is the one to compare with.
+      const kept = (res && res.values) || {};
+      for (const [k, sent] of Object.entries(values)) {
+        if (!kept[k] || typeof kept[k].at !== "number" || !sameContent(kept[k].v, sent.v)) continue;
+        if (syncMeta.timestamps[k] === sent.at) syncMeta.timestamps[k] = kept[k].at;
+      }
+    };
     const keys = Object.keys(toPut);
     if (keys.length === 0) return;
 
@@ -749,7 +915,7 @@ function createKaonaCloudSync({
 
       const pairBytes = Buffer.byteLength(JSON.stringify({ [k]: entry }), "utf8");
       if (currentBytes + pairBytes > MAX_BATCH_BYTES && Object.keys(currentBatch).length > 0) {
-        await apiRequest("PUT", "/v1/me/settings", { values: currentBatch });
+        await put(currentBatch);
         currentBatch = {};
         currentBytes = 16;
       }
@@ -758,13 +924,50 @@ function createKaonaCloudSync({
     }
 
     if (Object.keys(currentBatch).length > 0) {
-      await apiRequest("PUT", "/v1/me/settings", { values: currentBatch });
+      await put(currentBatch);
     }
   }
 
+  function sameContent(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  /** First sync with this account: whose settings win where both sides have some. null: the user has to say. */
+  function settingsToKeep(localEntries, remoteValues) {
+    if (!Object.keys(remoteValues).some((k) => k.startsWith("wheel."))) return "device";
+    const differs = (k) => remoteValues[k] && !sameContent(remoteValues[k].v, localEntries[k]);
+    const mine = Object.keys(localEntries).filter(isContentKey);
+    if (!mine.some(differs) || !mine.some((k) => syncMeta.timestamps[k] > 0)) return "account";
+    return firstSyncAnswer;
+  }
+
+  function newestContentDate(remoteValues) {
+    return Math.max(0, ...Object.keys(remoteValues).filter(isContentKey).map((k) => remoteValues[k].at)) || null;
+  }
+
+  /** Dates this device's settings so that the chosen side wins; what only one side has is kept in both cases. */
+  function startFrom(keep, config, localEntries, remoteValues) {
+    const at = Date.now();
+    for (const k of Object.keys(localEntries)) {
+      if (!remoteValues[k]) continue;
+      if (keep === "account") delete syncMeta.timestamps[k];
+      else syncMeta.timestamps[k] = ledger.dateAfter(at, Math.max(syncMeta.timestamps[k] || 0, remoteValues[k].at));
+    }
+    // Profiles deleted here may be some the account still uses: its own list is the one followed.
+    if (keep === "account" && remoteValues["wheel.p.index"]) config.deletedProfileIds = [];
+  }
+
   async function syncNow(reason = "manual") {
+    notePrints();
     if (!session || !session.token) {
-      return { ok: false, error: "Non connecté à Kaona ID.", state: getState() };
+      return { ok: false, error: "Non connecté au compte Kaolu.", state: getState() };
+    }
+    if (!isConfigReady()) {
+      return {
+        ok: false,
+        error: "Vos réglages n'ont pas encore pu être lus. La synchronisation reprendra ensuite.",
+        state: getState(),
+      };
     }
     const cfg = getConfig();
     // Only syncs the user asked for (button, sign-in) run when
@@ -783,13 +986,8 @@ function createKaonaCloudSync({
     }
     // A sync allowed to reach the network may ask the role too (once per session).
     refreshAccountRoleOnce();
-    if (reason === "manual" && !syncMeta.consentAt) {
-      // Pressing "Sync now" is the user agreeing to sync this device.
-      syncMeta.consentAt = new Date().toISOString();
-      saveMetaFile();
-    }
     if (!syncMeta.consentAt) {
-      return { ok: true, skipped: true, needsConsent: true, state: getState() };
+      return { ok: true, skipped: true, needsConsent: needsConsent(), state: getState() };
     }
     if (!userInitiated && cfg?.settings?.kaonaCloudAutoSync === false) {
       return { ok: true, skipped: true, state: getState() };
@@ -797,9 +995,13 @@ function createKaonaCloudSync({
     if (syncing) {
       return { ok: true, busy: true, state: getState() };
     }
+    if (firstSyncQuestion && !firstSyncAnswer && !userInitiated) {
+      return { ok: true, skipped: true, needsAnswer: true, state: getState() };
+    }
 
     syncing = true;
     syncMeta.lastError = null;
+    syncMeta.lastErrorCode = null;
     emitState();
     const sessionAtStart = session;
 
@@ -808,6 +1010,7 @@ function createKaonaCloudSync({
       const remoteValues = dropFutureEntries((remoteRes && remoteRes.values) || {}, Date.now());
 
       const currentCfg = JSON.parse(JSON.stringify(getConfig()));
+      const timestampsBefore = { ...syncMeta.timestamps };
       const localEntries = buildCloudEntriesFromConfig(currentCfg);
       const withheld = findWithheldKeys(localEntries);
       syncMeta.withheldKeys = Array.from(withheld);
@@ -815,7 +1018,21 @@ function createKaonaCloudSync({
         delete localEntries[k];
         delete remoteValues[k];
       }
+      for (const k of findUnsendableKeys(currentCfg, localEntries)) delete remoteValues[k];
       let mergedAnyFromRemote = false;
+
+      const syncAccount = accountId(sessionAtStart.user) || "unnamed";
+      const firstSync = syncAccount !== syncMeta.syncedAccountId;
+      if (firstSync) {
+        const keep = settingsToKeep(localEntries, remoteValues);
+        if (!keep) {
+          firstSyncQuestion = { accountAt: newestContentDate(remoteValues) };
+          syncing = false;
+          emitState();
+          return { ok: true, skipped: true, needsAnswer: true, state: getState() };
+        }
+        startFrom(keep, currentCfg, localEntries, remoteValues);
+      }
 
       // 1. Check remote wheel.prefs (shared visual & behavior preferences — NEVER overwrites OS-specific shortcuts)
       const remPrefs = remoteValues["wheel.prefs"];
@@ -861,7 +1078,7 @@ function createKaonaCloudSync({
       }
 
       // 1b. Check per-OS hardware/shortcut bindings (wheel.input.darwin / wheel.input.win32 / wheel.input.linux)
-      // Mac and Windows stay completely independent even when signed in with the same Kaona ID!
+      // Mac and Windows stay completely independent even when signed in with the same Kaolu Account!
       const inputKey = platformInputCloudKey();
       const remInput = remoteValues[inputKey];
       const locInputAt = syncMeta.timestamps[inputKey] || 0;
@@ -933,33 +1150,38 @@ function createKaonaCloudSync({
         }
       }
 
-      // 3. Check remote snippets & macros
-      const remSnippets = remoteValues["wheel.snippets"];
-      if (
-        remSnippets &&
-        typeof remSnippets.at === "number" &&
-        remSnippets.at > (syncMeta.timestamps["wheel.snippets"] || 0) &&
-        Array.isArray(remSnippets.v)
-      ) {
-        currentCfg.snippets = configGuard.sanitizeSnippets(remSnippets.v);
-        syncMeta.timestamps["wheel.snippets"] = remSnippets.at;
-        mergedAnyFromRemote = true;
-      }
-
-      const remMacros = remoteValues["wheel.macros"];
-      if (
-        remMacros &&
-        typeof remMacros.at === "number" &&
-        remMacros.at > (syncMeta.timestamps["wheel.macros"] || 0) &&
-        Array.isArray(remMacros.v)
-      ) {
-        currentCfg.macros = configGuard.sanitizeMacros(remMacros.v);
-        syncMeta.timestamps["wheel.macros"] = remMacros.at;
+      // 3. Snippets and macros: one entry per list, merged item by item from the last list both sides agreed on
+      for (const [key, { field, clean }] of Object.entries(SYNCED_LISTS)) {
+        const remote = remoteValues[key];
+        if (!remote || !Array.isArray(remote.v)) continue;
+        const localAt = syncMeta.timestamps[key] || 0;
+        const remoteNewer = remote.at > localAt;
+        const received = field === "macros" ? configGuard.sanitizeMacros(remote.v) : configGuard.sanitizeSnippets(remote.v);
+        const mine = Array.isArray(currentCfg[field]) ? currentCfg[field] : [];
+        const base = firstSync ? ledger.printsOfItems(DEFAULT_CONFIG[field], clean) : syncMeta.lists[key];
+        let next = remoteNewer ? received : mine;
+        if (base) {
+          next = ledger.mergeLists(next, remoteNewer ? mine : received, base, { cleanItem: clean, keepDeleted: firstSync });
+        }
+        if (remoteNewer && sameContent(next, received)) {
+          syncMeta.timestamps[key] = remote.at;
+        } else if (remoteNewer || !sameContent(next, mine)) {
+          syncMeta.timestamps[key] = ledger.dateAfter(Date.now(), Math.max(localAt, remote.at));
+        }
+        if (sameContent(next, mine)) continue;
+        currentCfg[field] = next;
         mergedAnyFromRemote = true;
       }
 
       if (mergedAnyFromRemote && typeof applyMergedConfig === "function") {
-        applyMergedConfig(currentCfg);
+        try {
+          applyMergedConfig(currentCfg, { firstSync });
+          takePrints(buildCloudEntriesFromConfig(getConfig()));
+        } catch (err) {
+          // Not merged here: the next sync must see these remote values as new again.
+          syncMeta.timestamps = timestampsBefore;
+          throw err;
+        }
       }
 
       // 4. Push any local entries missing on remote or newer locally
@@ -971,21 +1193,25 @@ function createKaonaCloudSync({
         if (!isSafeSettingKey(k)) continue;
         const remAt = remoteValues[k] && typeof remoteValues[k].at === "number" ? remoteValues[k].at : 0;
         const locAt = syncMeta.timestamps[k] || 0;
-        if (remAt === 0 || locAt > remAt) {
-          const effectiveAt = Math.max(now, locAt, remAt + 1);
+        if (remAt > 0 && sameContent(remoteValues[k].v, val)) {
+          syncMeta.timestamps[k] = remAt;
+        } else if (remAt === 0 || locAt > remAt) {
+          // Sent with the date of the change, not of the sending: a later change made elsewhere still wins.
+          const effectiveAt = locAt || now;
           toPut[k] = { v: val, at: effectiveAt };
           syncMeta.timestamps[k] = effectiveAt;
         }
       }
 
       if (Object.keys(toPut).length > 0) {
-        await putEntriesInBatches(toPut);
+        await putEntriesInBatches(toPut, sessionAtStart);
       }
 
-      syncMeta.lastConfigHash = crypto
-        .createHash("sha1")
-        .update(JSON.stringify(finalEntries))
-        .digest("hex");
+      for (const [key, { clean }] of Object.entries(SYNCED_LISTS)) {
+        if (finalEntries[key]) syncMeta.lists[key] = ledger.printsOfItems(finalEntries[key], clean);
+      }
+      syncMeta.syncedAccountId = syncAccount;
+      forgetFirstSync();
       syncMeta.lastSyncedAt = Date.now();
       syncMeta.lastError = null;
       saveMetaFile();
@@ -1002,10 +1228,14 @@ function createKaonaCloudSync({
       }
       if (err && err.status === 401) {
         session = null;
+        forgetAnswer();
         saveSessionFile();
-        syncMeta.lastError = "Session Kaona ID expirée. Veuillez vous reconnecter.";
+        saveMetaFile();
+        syncMeta.lastError = "Session du compte Kaolu expirée. Veuillez vous reconnecter.";
+        syncMeta.lastErrorCode = "expired";
       } else {
         syncMeta.lastError = err?.message || "Erreur de synchronisation Cloud.";
+        syncMeta.lastErrorCode = "failed";
       }
       emitState();
       return { ok: false, error: syncMeta.lastError, state: getState() };
@@ -1041,12 +1271,31 @@ function createKaonaCloudSync({
     }, 5 * 60 * 1000);
   }
 
-  /** The user agreed, in Kaona Wheel, to sync this device. */
+  /** The user agreed, in Kaolu Ring, to sync this device. */
   async function grantConsent() {
     if (!session || !session.token) return { ok: false, state: getState() };
-    syncMeta.consentAt = new Date().toISOString();
+    recordConsent();
+    emitState();
+    return syncNow("manual");
+  }
+
+  /** The user refused to sync this device with this account, and stays signed in. */
+  function declineConsent() {
+    if (!session || !session.token) return { ok: false, state: getState() };
+    syncMeta.consentAt = null;
+    syncMeta.declinedAccountId = accountId(session.user);
+    forgetFirstSync();
+    if (pushTimer) clearTimeout(pushTimer);
+    pushTimer = null;
     saveMetaFile();
     emitState();
+    return { ok: true, state: getState() };
+  }
+
+  /** The user's answer at the first sync with an account that already holds settings. */
+  async function answerFirstSync(keep) {
+    if (!firstSyncQuestion || (keep !== "account" && keep !== "device")) return { ok: false, state: getState() };
+    firstSyncAnswer = keep;
     return syncNow("manual");
   }
 
@@ -1054,6 +1303,8 @@ function createKaonaCloudSync({
     init,
     getState,
     grantConsent,
+    declineConsent,
+    answerFirstSync,
     /** User action (Studio settings opened): asks the role now if this session has none yet. */
     refreshRole: async () => {
       await refreshAccountRoleOnce();
@@ -1076,7 +1327,7 @@ function createKaonaCloudSync({
 }
 
 /**
- * Kaona ID role from a GET /v1/auth/me answer: true only for a strict boolean
+ * Kaolu Account role from a GET /v1/auth/me answer: true only for a strict boolean
  * `isAdmin === true` (top level or on `user`). Anything else, a missing field
  * or an older API included, means a standard account.
  */

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generates all Kaona Wheel official icons (.png, .ico, .icns, favicon, aura)
-aligned strictly on the unified Kaona Suite Optical Orb Template:
+"""Generates all Kaolu Ring official icons (.png, .ico, .icns, favicon, aura)
+aligned strictly on the unified Kaolu Suite Optical Orb Template:
   - Canvas: 512 x 512 px RGBA, optical center (255.5, 255.5)
   - Saturated white core (RGB >= 246): u_core = 0.074 (~98 px / 19.14 %)
   - Optical radial halo FWHM (t = 0.50, gamma = 1.32): u_50 = 0.211 (~222 px / 43.36 %)
@@ -106,7 +106,7 @@ def main() -> None:
     icns_source.save(BUILD_DIR / "icon.icns", format="ICNS")
 
     print(
-        f"Successfully generated normalized Kaona Wheel icons ({CANVAS_SIZE}x{CANVAS_SIZE}, core=98px/19.14%, FWHM=222px/43.36%) in {BUILD_DIR}"
+        f"Successfully generated normalized Kaolu Ring icons ({CANVAS_SIZE}x{CANVAS_SIZE}, core=98px/19.14%, FWHM=222px/43.36%) in {BUILD_DIR}"
     )
 
 

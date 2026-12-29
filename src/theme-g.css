@@ -1,7 +1,7 @@
-/* Kaona — direction G : jetons communs à toutes les applis.
+/* Kaolu — direction G : jetons communs à toutes les applis.
    À copier tel quel dans chaque appli (même noms, mêmes valeurs), puis définir --kg-tint
    sur :root avec la couleur de l'icône de l'appli. Le thème clair s'active avec
-   html[data-theme="light"] (le kit Kaona lit déjà ce sélecteur pour ses menus). */
+   html[data-theme="light"] (le kit Kaolu lit déjà ce sélecteur pour ses menus). */
 
 :root {
   /* Teinte de l'appli : à remplacer par la couleur de son icône. */

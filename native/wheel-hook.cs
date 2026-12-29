@@ -1,4 +1,4 @@
-// Kaona Wheel — Native Win32 Low-Level Input, Audio, SMTC Media, Window Snapper & Macro Engine
+// Kaolu Ring — Native Win32 Low-Level Input, Audio, SMTC Media, Window Snapper & Macro Engine
 // Compiled automatically via csc.exe into native/wheel-hook.exe
 // Communicates with Electron over UTF-8 JSON Lines (stdin / stdout).
 
@@ -27,13 +27,13 @@ using Windows.Devices.Bluetooth.Rfcomm;
 using Windows.Devices.Enumeration;
 #endif
 
-[assembly: AssemblyTitle("Kaona Wheel")]
-[assembly: AssemblyDescription("Kaona Wheel")]
-[assembly: AssemblyProduct("Kaona Wheel")]
+[assembly: AssemblyTitle("Kaolu Ring")]
+[assembly: AssemblyDescription("Kaolu Ring")]
+[assembly: AssemblyProduct("Kaolu Ring")]
 [assembly: AssemblyCompany("Kaonaya")]
 [assembly: AssemblyCopyright("Copyright © 2026 Kaonaya")]
-[assembly: AssemblyVersion("2.6.1.0")]
-[assembly: AssemblyFileVersion("2.6.1.0")]
+[assembly: AssemblyVersion("2.12.1.0")]
+[assembly: AssemblyFileVersion("2.12.1.0")]
 // P/Invoke DLLs (dwmapi, winsqlite3...) from System32 only, never from the exe's own folder.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
@@ -42,7 +42,7 @@ namespace KaonaWheelNative
     internal static class Program
     {
         // Magic dwExtraInfo signature ("KWHL") so our own SendInput never re-triggers our LL hooks,
-        // while STILL intercepting Logi Options+ chords AND letting Kaona Speech ("KAON") receive our shortcuts!
+        // while STILL intercepting Logi Options+ chords AND letting Kaolu Voice ("KAON") receive our shortcuts!
         private static readonly UIntPtr MAGIC_EXTRA = new UIntPtr(0x4B57484Cu);
         private static long _suppressTriggerUntilTicks = 0;
 
@@ -102,6 +102,8 @@ namespace KaonaWheelNative
         private static volatile bool _isTriggerHeld = false;
         private static volatile string _heldTriggerSource = ""; // "primary" | "secondary"
         private static volatile bool _wheelOpen = false;
+        /// <summary>Scale of the screen the wheel is on (1 = 100 %): the wheel is drawn that much larger in pixels.</summary>
+        private static volatile float _wheelScreenScale = 1f;
         private static volatile bool _wheelLocked = false;
         private static volatile bool _typingInTool = false;
         private static volatile bool _captureTriggerMode = false;
@@ -162,6 +164,10 @@ namespace KaonaWheelNative
         private static volatile string _activeMacroId = "";
         private static volatile string _activeMacroMode = "";
         private static CancellationTokenSource _macroCts = null;
+        private static volatile Thread _macroThread = null;
+        private static volatile MacroSequence _sequence = null;
+        // Pressed by the steps of a sequence: kept from one step to the next.
+        private static readonly MacroInputs _sequenceInputs = new MacroInputs();
 
         // ─── Bounded background work and resource guard ─────────────────────────────
 
@@ -236,10 +242,12 @@ namespace KaonaWheelNative
             catch (UnauthorizedAccessException) { return false; }
         }
 
+        /// <summary>The only way out of the process: no key or mouse button stays pressed behind it.</summary>
         private static void ExitWithCode(int code)
         {
             try { if (_mouseHook != IntPtr.Zero) UnhookWindowsHookEx(_mouseHook); } catch { }
             try { if (_keyboardHook != IntPtr.Zero) UnhookWindowsHookEx(_keyboardHook); } catch { }
+            try { ReleaseAllInputsForExit(); } catch { }
             Environment.Exit(code);
         }
 
@@ -417,6 +425,7 @@ namespace KaonaWheelNative
             {
                 PostThreadMessage(_hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
             }
+            ExitWithCode(0);
         }
 
         private static void WatchParentProcessExit(uint parentPid)
@@ -431,9 +440,7 @@ namespace KaonaWheelNative
             {
                 CloseHandle(hParent);
             }
-            if (_mouseHook != IntPtr.Zero) { try { UnhookWindowsHookEx(_mouseHook); } catch { } }
-            if (_keyboardHook != IntPtr.Zero) { try { UnhookWindowsHookEx(_keyboardHook); } catch { } }
-            Environment.Exit(0);
+            ExitWithCode(0);
         }
 
         private static bool IsInteractiveUserDesktopActive()
@@ -457,7 +464,10 @@ namespace KaonaWheelNative
                 try
                 {
                     uint curSeq = GetClipboardSequenceNumber();
-                    if (curSeq != lastClipSeq)
+                    // Late answers to a copy asked for here are not something the user copied: they
+                    // are being taken back, and are not announced.
+                    if (_lateWatch == 0 && curSeq != lastClipSeq && curSeq == _lateAnswerSeq) lastClipSeq = curSeq;
+                    if (_lateWatch == 0 && curSeq != lastClipSeq)
                     {
                         lastClipSeq = curSeq;
                         bool isConf = IsClipboardConfidential();
@@ -558,6 +568,8 @@ namespace KaonaWheelNative
                 }
 
                 int msg = wParam.ToInt32();
+                // A click in the wheel copies nothing in the window under it.
+                if ((msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) && !_wheelOpen) NoteUserClick();
                 if (msg == WM_LBUTTONDOWN)
                 {
                     _isLeftButtonDown = true;
@@ -583,7 +595,7 @@ namespace KaonaWheelNative
                             { "dx", ddx },
                             { "dy", ddy }
                         });
-                        if (dropDist >= 54.0 && dropDist <= 310.0)
+                        if (dropDist >= 54.0 * _wheelScreenScale && dropDist <= 310.0 * _wheelScreenScale)
                         {
                             return (IntPtr)1;
                         }
@@ -844,10 +856,10 @@ namespace KaonaWheelNative
                                 double relX = _virtualWheelPt.X - _triggerDownPt.X;
                                 double relY = _virtualWheelPt.Y - _triggerDownPt.Y;
                                 double dist = Math.Sqrt(relX * relX + relY * relY);
-                                const double MaxVirtualRadius = 520.0;
-                                if (dist > MaxVirtualRadius)
+                                double maxVirtualRadius = 520.0 * _wheelScreenScale;
+                                if (dist > maxVirtualRadius)
                                 {
-                                    double ratio = MaxVirtualRadius / dist;
+                                    double ratio = maxVirtualRadius / dist;
                                     _virtualWheelPt.X = _triggerDownPt.X + (int)Math.Round(relX * ratio);
                                     _virtualWheelPt.Y = _triggerDownPt.Y + (int)Math.Round(relY * ratio);
                                 }
@@ -898,11 +910,11 @@ namespace KaonaWheelNative
                 int vk = (int)info.vkCode;
 
                 UpdateModifierTracking(vk, isDown, isUp);
+                if (isDown) NoteCopyKey(vk, _modCtrl, _modShift);
 
                 // Emergency Macro Kill-Switch (Escape or Pause)
-                if (isDown && _macroRunning && (vk == VK_ESCAPE || vk == VK_PAUSE))
+                if (isDown && StopMacroFromKeyboard(vk))
                 {
-                    StopMacroInternal("emergency_escape");
                     return (IntPtr)1;
                 }
 
@@ -1198,7 +1210,7 @@ namespace KaonaWheelNative
 
             string exeLower = QueryForegroundExeLower(fg);
             if (string.IsNullOrEmpty(exeLower)) return false;
-            if (exeLower.StartsWith("kaona")) return false;
+            if ((exeLower.StartsWith("kaolu") || exeLower.StartsWith("kao ") || exeLower.StartsWith("kao-") || exeLower.StartsWith("kaona"))) return false;
 
             // Whitelist desktop shell, browsers (F11 / fullscreen video), IDEs, terminals & creative apps
             switch (exeLower)
@@ -1277,7 +1289,7 @@ namespace KaonaWheelNative
                 ? inspected["exeName"].ToString()
                 : "";
             string exeTok = NormalizeExeToken(exeRaw);
-            if (exeTok == "kaona wheel" || exeTok == "kaona-wheel") return false;
+            if (exeTok == "kaolu ring" || exeTok == "kaolu-ring" || exeTok == "kaolu wheel" || exeTok == "kaolu-wheel" || exeTok == "kao wheel" || exeTok == "kao-wheel" || exeTok == "kaona wheel" || exeTok == "kaona-wheel") return false;
 
             string titleLower = (inspected.ContainsKey("title") && inspected["title"] != null
                 ? inspected["title"].ToString()
@@ -1756,6 +1768,15 @@ namespace KaonaWheelNative
 
         // ─── Live Macro Recording ──────────────────────────────────────────────────
 
+        // A sign has no fixed name: its number changes with the keyboard. The step is played by its number.
+        private static string RecordedKeyName(int vk)
+        {
+            string name = VkToName(vk);
+            if (!name.StartsWith("VK_") || vk < 0xBA || vk > 0xE2) return name; // The other keys are named by the app.
+            char sign = (char)(MapVirtualKey((uint)vk, 2) & 0xFFFF);
+            return sign > ' ' ? sign.ToString() : name;
+        }
+
         private static void RecordKeyEvent(int vk, bool isDown)
         {
             lock (_recordLock)
@@ -1768,7 +1789,7 @@ namespace KaonaWheelNative
                 var step = new Dictionary<string, object>
                 {
                     { "type", isDown ? "key_down" : "key_up" },
-                    { "key", VkToName(vk) },
+                    { "key", RecordedKeyName(vk) },
                     { "vk", vk },
                     { "delayMs", (int)delay }
                 };
@@ -1905,6 +1926,7 @@ namespace KaonaWheelNative
                     _wheelOpen = GetBool(cmd, "open", _wheelOpen);
                     _wheelLocked = GetBool(cmd, "locked", false);
                     _typingInTool = GetBool(cmd, "typingInTool", false);
+                    _wheelScreenScale = Math.Max(1f, Math.Min(5f, (float)GetDouble(cmd, "screenScale", _wheelScreenScale)));
                     if (!_wheelOpen)
                     {
                         _wheelLocked = false;
@@ -1990,25 +2012,26 @@ namespace KaonaWheelNative
                         string reqId = GetStr(cmd, "reqId");
                         long hwndVal = GetLong(cmd, "hwnd", _lastTargetHwnd.ToInt64());
                         IntPtr target = hwndVal != 0 ? new IntPtr(hwndVal) : _lastTargetHwnd;
+                        int waitMs = Math.Max(0, Math.Min(2000, GetInt(cmd, "waitMs", 0)));
+                        List<string> terminalApps = GetStringList(cmd, "terminalApps");
+                        List<string> insertCopyApps = GetStringList(cmd, "insertCopyApps");
                         QueueBounded(_ =>
                         {
-                            if (target != IntPtr.Zero && GetForegroundWindow() != target)
-                            {
-                                SetForegroundWindow(target);
-                                Thread.Sleep(30);
-                            }
-                            else
-                            {
-                                Thread.Sleep(10);
-                            }
-                            SendChord(new List<string> { "Ctrl", "C" });
+                            string skipped;
+                            object changed = CopyFromTarget(target, waitMs, terminalApps, insertCopyApps, out skipped);
                             Emit(new Dictionary<string, object>
                             {
                                 { "ev", "copy_sent" },
-                                { "reqId", reqId }
+                                { "reqId", reqId },
+                                { "changed", changed },
+                                { "skipped", skipped }
                             });
                         });
                     }
+                    break;
+
+                case "await_late_copy":
+                    AwaitLateCopy(cmd);
                     break;
 
                 case "run_macro":
@@ -2017,7 +2040,25 @@ namespace KaonaWheelNative
 
                 case "stop_macro":
                     StopMacroInternal("manual_stop");
+                    QueueSequenceRelease();
                     break;
+
+                case "release_macro_inputs":
+                    EndSequence(GetInt(cmd, "sequence", 0));
+                    break;
+#if RECORD_INPUT
+
+                case "test_stop_key":
+                    StopMacroFromKeyboard(VK_ESCAPE);
+                    break;
+
+                case "test_desktop":
+                    if (cmd.ContainsKey("front")) _testFront = new IntPtr(GetLong(cmd, "front", 0));
+                    if (cmd.ContainsKey("copies")) _testClipSeq += (uint)GetInt(cmd, "copies", 0);
+                    if (GetBool(cmd, "userKey", false)) _userCopyKey.Restart();
+                    if (GetBool(cmd, "userClick", false)) NoteUserClick();
+                    break;
+#endif
 
                 case "snap_window":
                     {
@@ -2605,7 +2646,7 @@ namespace KaonaWheelNative
                     break;
 
                 case "quit":
-                    Environment.Exit(0);
+                    ExitWithCode(0);
                     break;
             }
         }
@@ -2736,20 +2777,37 @@ namespace KaonaWheelNative
                 return;
             }
 
-            StopMacroInternal("superseded");
+            // One step of a sequence, or a macro played here from start to end.
+            string reqId = GetStr(cmd, "reqId");
+            int sequenceId = GetInt(cmd, "sequence", 0);
+            MacroSequence current = _sequence;
+            bool nextStep = sequenceId > 0 && current != null && current.Id == sequenceId;
+            if (sequenceId > 0 && current != null && (sequenceId < current.Id || (nextStep && !current.Active)))
+            {
+                EmitStepDone(reqId, true);
+                return;
+            }
+            if (!nextStep) StopMacroInternal("superseded");
+            MacroSequence sequence = nextStep ? current : sequenceId > 0 ? new MacroSequence(sequenceId) : null;
+            if (sequence != null) _sequence = sequence;
 
             var rawSteps = cmd.ContainsKey("steps") ? cmd["steps"] as System.Collections.IEnumerable : null;
-            if (rawSteps == null) return;
-
             var steps = new List<Dictionary<string, object>>();
-            foreach (object item in rawSteps)
+            if (rawSteps != null)
             {
-                var d = item as Dictionary<string, object>;
-                if (d != null) steps.Add(d);
+                foreach (object item in rawSteps)
+                {
+                    var d = item as Dictionary<string, object>;
+                    if (d != null) steps.Add(d);
+                }
             }
-            if (steps.Count == 0) return;
+            if (steps.Count == 0)
+            {
+                if (sequence != null) EmitStepDone(reqId, false);
+                return;
+            }
 
-            CancellationTokenSource cts = new CancellationTokenSource();
+            CancellationTokenSource cts = sequence != null ? sequence.Stop : new CancellationTokenSource();
             lock (_macroLock)
             {
                 _macroCts = cts;
@@ -2764,25 +2822,19 @@ namespace KaonaWheelNative
             IntPtr fg = _lastTargetHwnd != IntPtr.Zero ? _lastTargetHwnd : GetForegroundWindow();
             if (fg != IntPtr.Zero) GetWindowRect(fg, out targetWinRect);
 
-            Thread worker = new Thread(() =>
+            StartMacroThread("KaonaMacroWorker", () =>
             {
-                var heldKeys = new HashSet<int>();
+                MacroInputs held = sequence != null ? _sequenceInputs : new MacroInputs();
+                // What a replaced sequence still holds is released before anything is pressed.
+                if (!nextStep) ReleaseInputs(_sequenceInputs);
                 try
                 {
-                    Emit(new Dictionary<string, object>
-                    {
-                        { "ev", "macro_state" },
-                        { "running", true },
-                        { "macroId", macroId },
-                        { "mode", mode },
-                        { "iteration", 1 }
-                    });
-
                     int iter = 0;
                     while (!cts.Token.IsCancellationRequested)
                     {
                         iter++;
-                        Emit(new Dictionary<string, object>
+                        // The app announces its sequences itself.
+                        if (sequence == null) Emit(new Dictionary<string, object>
                         {
                             { "ev", "macro_state" },
                             { "running", true },
@@ -2816,8 +2868,8 @@ namespace KaonaWheelNative
                                         int vk = step.ContainsKey("vk") ? GetInt(step, "vk", 0) : NameToVk(GetStr(step, "key"));
                                         if (vk != 0)
                                         {
+                                            held.Add((ushort)vk);
                                             SendKeyVk((ushort)vk, false);
-                                            heldKeys.Add(vk);
                                         }
                                     }
                                     break;
@@ -2827,7 +2879,7 @@ namespace KaonaWheelNative
                                         if (vk != 0)
                                         {
                                             SendKeyVk((ushort)vk, true);
-                                            heldKeys.Remove(vk);
+                                            held.Remove((ushort)vk);
                                         }
                                     }
                                     break;
@@ -2860,9 +2912,17 @@ namespace KaonaWheelNative
                                             SetCursorPos(tx, ty);
                                         }
                                         string btn = GetStr(step, "button");
-                                        if (string.IsNullOrEmpty(btn)) btn = "left";
-                                        if (stype == "mouse_down") SendMouseBtn(btn, true);
-                                        else if (stype == "mouse_up") SendMouseBtn(btn, false);
+                                        btn = string.IsNullOrEmpty(btn) ? "left" : btn.ToLowerInvariant();
+                                        if (stype == "mouse_down")
+                                        {
+                                            held.Add(btn);
+                                            SendMouseBtn(btn, true);
+                                        }
+                                        else if (stype == "mouse_up")
+                                        {
+                                            SendMouseBtn(btn, false);
+                                            held.Remove(btn);
+                                        }
                                         else if (stype == "mouse_click")
                                         {
                                             SendMouseBtn(btn, true);
@@ -2891,12 +2951,10 @@ namespace KaonaWheelNative
                 }
                 finally
                 {
-                    foreach (int vk in heldKeys)
-                    {
-                        try { SendKeyVk((ushort)vk, true); } catch { }
-                    }
+                    if (sequence == null) ReleaseInputs(held);
                     lock (_macroLock)
                     {
+                        // Not when another macro has taken its place. A release may be queued behind this one.
                         if (_macroCts == cts)
                         {
                             _macroRunning = false;
@@ -2904,29 +2962,136 @@ namespace KaonaWheelNative
                             _activeMacroMode = "";
                         }
                     }
-                    Emit(new Dictionary<string, object>
+                    if (sequence != null) EmitStepDone(reqId, cts.IsCancellationRequested);
+                    else Emit(new Dictionary<string, object>
                     {
                         { "ev", "macro_state" },
                         { "running", false },
                         { "macroId", macroId }
                     });
                 }
-            })
+            });
+        }
+
+        /// <summary>
+        /// A sequence played by the app, one command per step. Its steps share one stop: once it is
+        /// set, a step that arrives late presses nothing. Numbers grow from one sequence to the next.
+        /// </summary>
+        private sealed class MacroSequence
+        {
+            public readonly int Id;
+            public readonly CancellationTokenSource Stop = new CancellationTokenSource();
+            public MacroSequence(int id) { Id = id; }
+            public bool Active { get { return !Stop.IsCancellationRequested; } }
+        }
+
+        private static void EmitStepDone(string reqId, bool stopped)
+        {
+            Emit(new Dictionary<string, object>
             {
-                IsBackground = true,
-                Name = "KaonaMacroWorker"
-            };
-            worker.Start();
+                { "ev", "macro_step_done" },
+                { "reqId", reqId },
+                { "stopped", stopped }
+            });
+        }
+
+        /// <summary>Macros, steps and releases run one after the other, in the order they were asked for.</summary>
+        private static void StartMacroThread(string name, Action work)
+        {
+            lock (_macroLock)
+            {
+                Thread previous = _macroThread;
+                Thread worker = new Thread(() =>
+                {
+                    if (previous != null) previous.Join(1500);
+                    work();
+                })
+                {
+                    IsBackground = true,
+                    Name = name
+                };
+                _macroThread = worker;
+                worker.Start();
+            }
+        }
+
+        /// <summary>Keys and mouse buttons a macro has pressed and not released yet.</summary>
+        private sealed class MacroInputs
+        {
+            private readonly List<object> _held = new List<object>(); // ushort = key, string = button
+
+            public void Add(object input) { lock (_held) { if (!_held.Contains(input)) _held.Add(input); } }
+            public void Remove(object input) { lock (_held) { _held.Remove(input); } }
+            public bool HasAny(params ushort[] keys) { lock (_held) { return Array.Exists(keys, k => _held.Contains(k)); } }
+
+            /// <summary>Empties the list; last pressed first, modifiers are usually pressed first.</summary>
+            public List<object> TakeAll()
+            {
+                lock (_held)
+                {
+                    var all = new List<object>(_held);
+                    _held.Clear();
+                    all.Reverse();
+                    return all;
+                }
+            }
+        }
+
+        private static void ReleaseInputs(MacroInputs inputs)
+        {
+            foreach (object input in inputs.TakeAll()) ReleaseInput(input);
+        }
+
+        private static void ReleaseInput(object input)
+        {
+            try
+            {
+                if (input is ushort) SendKeyVk((ushort)input, true);
+                else SendMouseBtn((string)input, false);
+            }
+            catch { }
+        }
+
+        /// <summary>Releases what a stopped sequence holds, after the step that may still be running.</summary>
+        private static void QueueSequenceRelease()
+        {
+            StartMacroThread("KaonaMacroRelease", () => ReleaseInputs(_sequenceInputs));
+        }
+
+        /// <summary>End of a sequence, unless a newer macro has already replaced it.</summary>
+        private static void EndSequence(int id)
+        {
+            MacroSequence sequence = _sequence;
+            if (sequence == null || sequence.Id != id) return;
+            try { sequence.Stop.Cancel(); } catch { }
+            QueueSequenceRelease();
+        }
+
+        /// <summary>
+        /// Escape or Pause stops the macro, also between two steps of a sequence. The key is kept from
+        /// the other apps only when it stopped something. The release has its own thread: the hook
+        /// thread must answer the keys sent here.
+        /// </summary>
+        private static bool StopMacroFromKeyboard(int vk)
+        {
+            if (vk != VK_ESCAPE && vk != VK_PAUSE) return false;
+            MacroSequence sequence = _sequence;
+            if (!_macroRunning && (sequence == null || !sequence.Active)) return false;
+            StopMacroInternal("emergency_escape");
+            QueueSequenceRelease();
+            return true;
         }
 
         private static void StopMacroInternal(string reason)
         {
             CancellationTokenSource cts = null;
             string mid = "";
+            bool wasRunning;
             lock (_macroLock)
             {
                 cts = _macroCts;
                 mid = _activeMacroId;
+                wasRunning = _macroRunning;
                 _macroRunning = false;
                 _activeMacroId = "";
                 _activeMacroMode = "";
@@ -2934,6 +3099,7 @@ namespace KaonaWheelNative
             if (cts != null)
             {
                 try { cts.Cancel(); } catch { }
+                if (reason == "superseded" && !wasRunning) return;
                 Emit(new Dictionary<string, object>
                 {
                     { "ev", "macro_state" },
@@ -3401,6 +3567,272 @@ namespace KaonaWheelNative
             }
         }
 
+        // Windows of the classic console, the default terminal, and terminals reached through
+        // these classes whatever program hosts them.
+        private static readonly string[] TerminalWindowClasses =
+        {
+            "ConsoleWindowClass", "PseudoConsoleWindow", "CASCADIA_HOSTING_WINDOW_CLASS",
+            "VirtualConsoleClass", "mintty", "PuTTY", "KiTTY"
+        };
+
+        private static bool IsTerminalWindow(IntPtr hwnd, List<string> terminalApps)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            var cls = new StringBuilder(128);
+            if (GetClassName(hwnd, cls, cls.Capacity) > 0 && Array.IndexOf(TerminalWindowClasses, cls.ToString()) >= 0) return true;
+            return terminalApps.Contains(NormalizeExeToken(QueryForegroundExeLower(hwnd)));
+        }
+
+        /// <summary>Same window, or a dialog that belongs to it.</summary>
+        private static bool IsSameWindow(IntPtr a, IntPtr b)
+        {
+            if (a == b) return true;
+            IntPtr rootA = GetAncestor(a, GA_ROOTOWNER);
+            return rootA != IntPtr.Zero && rootA == GetAncestor(b, GA_ROOTOWNER);
+        }
+
+        /// <summary>True when another window has taken the place of the target since the wheel opened.</summary>
+        private static bool IsTargetReplaced(IntPtr front, IntPtr target)
+        {
+            return target != IntPtr.Zero && front != IntPtr.Zero && !IsSameWindow(front, target);
+        }
+
+        // Copies asked for by the app that have not been answered in time (see selection-probe.cjs).
+        private static volatile int _lateWatch = 0;           // number of the watch in progress, 0 without one
+        private static int _lateWatchCount = 0;
+        private static volatile uint _lateBaseline = 0;       // sequence number when the wait began
+        private static volatile uint _lateAnswerSeq = 0;      // last change recognized as such an answer
+        private static readonly Stopwatch _sinceCopySent = new Stopwatch();
+        private static readonly Stopwatch _userCopyKey = new Stopwatch();
+        private static readonly Stopwatch _userClick = new Stopwatch();
+        private const int UserClickCopyMs = 1500;             // "Copy" chosen in a menu
+
+        [ThreadStatic] private static bool _askingForCopy;    // this thread sends the copy of CopyFromTarget
+
+        private static void NoteCopyKey(int vk, bool ctrl, bool shift)
+        {
+            bool copies = vk == VK_SNAPSHOT
+                || (ctrl && (vk == 0x43 /* C */ || vk == 0x58 /* X */ || vk == VK_INSERT))
+                || (shift && vk == VK_DELETE);
+            if (copies) _userCopyKey.Restart();
+        }
+
+        /// <summary>
+        /// "Copy" or "Cut" sent by a wheel, a button or a macro counts like the user's own key. The
+        /// copy asked for by CopyFromTarget does not.
+        /// </summary>
+        private static void NoteSentCopyKey(ushort vk)
+        {
+            if (_askingForCopy) return;
+            NoteCopyKey(vk,
+                _modCtrl || _pressedInputs.HasAny(VK_CONTROL, VK_LCONTROL, VK_RCONTROL),
+                _modShift || _pressedInputs.HasAny(VK_SHIFT, VK_LSHIFT, VK_RSHIFT));
+        }
+
+        private static void NoteUserClick() { _userClick.Restart(); }
+
+        private static bool IsSince(Stopwatch gesture, long ms) { return gesture.IsRunning && gesture.ElapsedMilliseconds <= ms; }
+
+        /// <summary>
+        /// Tells the late answer to our copy from something else put on the clipboard since: by the
+        /// user (copy key, or a click just before) or by another program.
+        /// </summary>
+        private static bool IsCopiedByUser(IntPtr target)
+        {
+            long sinceCopy = _sinceCopySent.IsRunning ? _sinceCopySent.ElapsedMilliseconds : 0;
+            if (IsSince(_userCopyKey, sinceCopy) || IsSince(_userClick, Math.Min(sinceCopy, UserClickCopyMs))) return true;
+            uint owner = ClipboardOwnerPid();
+            if (owner == 0 || target == IntPtr.Zero) return false;
+            if (owner == _selfPid || owner == _parentPid) return true;
+            uint targetPid;
+            GetWindowThreadProcessId(target, out targetPid);
+            if (targetPid == 0 || owner == targetPid) return false;
+            // Store applications are framed by another process.
+            var cls = new StringBuilder(64);
+            if (GetClassName(target, cls, cls.Capacity) > 0 && cls.ToString() == "ApplicationFrameWindow") return false;
+            return !IsSameProgram(owner, targetPid);
+        }
+
+        /// <summary>
+        /// Waits for a clipboard change after a copy that was not answered in time, and says who made
+        /// it. restart: count from now, not from that copy. waitMs 0: answers at once.
+        /// </summary>
+        private static void AwaitLateCopy(Dictionary<string, object> cmd)
+        {
+            string reqId = GetStr(cmd, "reqId");
+            IntPtr target = new IntPtr(GetLong(cmd, "hwnd", 0));
+            int waitMs = Math.Max(0, Math.Min(10000, GetInt(cmd, "waitMs", 0)));
+            if (GetBool(cmd, "restart", false)) _lateBaseline = GetClipboardSequenceNumber();
+            uint baseline = _lateBaseline;
+            int mine = ++_lateWatchCount;
+            _lateWatch = mine; // Ends the watch before this one.
+            bool queued = QueueBounded(_ =>
+            {
+                bool changed = false;
+                bool byUser = false;
+                try
+                {
+                    var sw = Stopwatch.StartNew();
+                    while (GetClipboardSequenceNumber() == baseline && sw.ElapsedMilliseconds < waitMs && _lateWatch == mine) Thread.Sleep(15);
+                    if (GetClipboardSequenceNumber() != baseline && baseline != 0)
+                    {
+                        byUser = IsCopiedByUser(target);
+                        WaitForClipboardWritten();
+                        changed = true;
+                        if (!byUser) _lateAnswerSeq = GetClipboardSequenceNumber();
+                    }
+                }
+                finally
+                {
+                    if (_lateWatch == mine) _lateWatch = 0;
+                    EmitLateCopy(reqId, changed, byUser);
+                }
+            });
+            if (queued) return;
+            _lateWatch = 0;
+            EmitLateCopy(reqId, false, false);
+        }
+
+        private static void EmitLateCopy(string reqId, bool changed, bool byUser)
+        {
+            Emit(new Dictionary<string, object>
+            {
+                { "ev", "late_copy" },
+                { "reqId", reqId },
+                { "changed", changed },
+                { "byUser", byUser }
+            });
+        }
+
+        /// <summary>
+        /// Asks the target for a copy, never with Ctrl+C in a terminal (it would interrupt the
+        /// running command), and not at all once another window has come in front. Returns whether
+        /// the clipboard changed within waitMs, or null when this session cannot read the
+        /// clipboard sequence number.
+        /// </summary>
+        private static object CopyFromTarget(IntPtr target, int waitMs, List<string> terminalApps, List<string> insertCopyApps, out string skipped)
+        {
+            skipped = "terminal";
+            if (IsTerminalWindow(target, terminalApps)) return false;
+            IntPtr front = GetForegroundWindow();
+            // Only the windows of Kaolu Ring give their place back to the target.
+            if (IsTargetReplaced(front, target) && !IsOwnWindow(front))
+            {
+                skipped = "other_window";
+                return false;
+            }
+            if (target != IntPtr.Zero && front != target)
+            {
+                SetForegroundWindow(target);
+                Thread.Sleep(30);
+            }
+            else
+            {
+                Thread.Sleep(10);
+            }
+            // The window that will really receive the keys, not the one that was asked for.
+            front = GetForegroundWindow();
+            if (IsTerminalWindow(front, terminalApps)) return false;
+            if (IsTargetReplaced(front, target))
+            {
+                skipped = "other_window";
+                return false;
+            }
+            skipped = "";
+
+            bool withInsert = insertCopyApps.Contains(NormalizeExeToken(QueryForegroundExeLower(front)));
+            uint before = GetClipboardSequenceNumber();
+            _sinceCopySent.Restart();
+            _askingForCopy = true;
+            try { SendChord(new List<string> { "Ctrl", withInsert ? "Insert" : "C" }); }
+            finally { _askingForCopy = false; }
+            if (before == 0) return null;
+
+            var sw = Stopwatch.StartNew();
+            while (GetClipboardSequenceNumber() == before)
+            {
+                if (sw.ElapsedMilliseconds >= waitMs)
+                {
+                    _lateBaseline = before;
+                    return false;
+                }
+                Thread.Sleep(8);
+            }
+            WaitForClipboardWritten();
+            return true;
+        }
+
+        /// <summary>An application writes its formats one by one: waits until it is done.</summary>
+        private static void WaitForClipboardWritten()
+        {
+            var sw = Stopwatch.StartNew();
+            uint last = GetClipboardSequenceNumber();
+            long quietSince = 0;
+            const long limit = 300;
+            while (sw.ElapsedMilliseconds - quietSince < 40 && sw.ElapsedMilliseconds < limit)
+            {
+                Thread.Sleep(8);
+                uint cur = GetClipboardSequenceNumber();
+                if (cur != last || GetOpenClipboardWindow() != IntPtr.Zero)
+                {
+                    last = cur;
+                    quietSince = sw.ElapsedMilliseconds;
+                }
+            }
+        }
+
+        private static bool IsOwnWindow(IntPtr hwnd)
+        {
+#if RECORD_INPUT
+            if (hwnd == TestOwnWindow) return true;
+#endif
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            return pid != 0 && (pid == _selfPid || pid == _parentPid);
+        }
+
+        private static uint ClipboardOwnerPid()
+        {
+#if RECORD_INPUT
+            return 0;
+#else
+            IntPtr owner = GetClipboardOwner();
+            uint pid = 0;
+            if (owner != IntPtr.Zero) GetWindowThreadProcessId(owner, out pid);
+            return pid;
+#endif
+        }
+
+        /// <summary>Same executable, or a process started by it (web views copy from their own process).</summary>
+        private static bool IsSameProgram(uint pid, uint rootPid)
+        {
+            var parents = new Dictionary<uint, uint>();
+            var names = new Dictionary<uint, string>();
+            IntPtr snap = CreateToolhelp32Snapshot(0x00000002u /* TH32CS_SNAPPROCESS */, 0);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return true;
+            try
+            {
+                PROCESSENTRY32 pe = new PROCESSENTRY32();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+                for (bool more = Process32First(snap, ref pe); more; more = Process32Next(snap, ref pe))
+                {
+                    parents[pe.th32ProcessID] = pe.th32ParentProcessID;
+                    names[pe.th32ProcessID] = (pe.szExeFile ?? "").ToLowerInvariant();
+                }
+            }
+            finally
+            {
+                CloseHandle(snap);
+            }
+            string name, rootName;
+            if (names.TryGetValue(pid, out name) && names.TryGetValue(rootPid, out rootName) && name == rootName) return true;
+            for (int depth = 0; depth < 8 && parents.TryGetValue(pid, out pid); depth++)
+            {
+                if (pid == rootPid) return true;
+            }
+            return false;
+        }
+
         private static void SendKeyVk(ushort vk, bool keyUp)
         {
             SendKeyVkInternal(vk, keyUp, MAGIC_EXTRA);
@@ -3411,8 +3843,40 @@ namespace KaonaWheelNative
             SendKeyVkInternal(vk, keyUp, UIntPtr.Zero);
         }
 
+        // Everything this process holds down, macro or not. No lock is held during SendInput:
+        // it waits for the hook thread, which must never wait for this one.
+        private static readonly MacroInputs _pressedInputs = new MacroInputs();
+        private static int _pressesInFlight = 0;
+        private static volatile bool _inputSealed = false;
+
+        /// <summary>False once the process is leaving: nothing may be pressed any more.</summary>
+        private static bool BeginPress(object input)
+        {
+            Interlocked.Increment(ref _pressesInFlight);
+            if (_inputSealed)
+            {
+                Interlocked.Decrement(ref _pressesInFlight);
+                return false;
+            }
+            _pressedInputs.Add(input);
+            return true;
+        }
+
+        private static void EndPress() { Interlocked.Decrement(ref _pressesInFlight); }
+
+        private static void ReleaseAllInputsForExit()
+        {
+            _inputSealed = true;
+            Thread.MemoryBarrier();
+            var sw = Stopwatch.StartNew();
+            while (Interlocked.CompareExchange(ref _pressesInFlight, 0, 0) > 0 && sw.ElapsedMilliseconds < 200) Thread.Sleep(1);
+            ReleaseInputs(_pressedInputs);
+        }
+
         private static void SendKeyVkInternal(ushort vk, bool keyUp, UIntPtr extraTag)
         {
+            if (!keyUp && !BeginPress(vk)) return;
+            if (!keyUp) NoteSentCopyKey(vk);
             uint flags = keyUp ? KEYEVENTF_KEYUP : 0u;
             if (IsExtendedVk(vk)) flags |= KEYEVENTF_EXTENDEDKEY;
 
@@ -3433,6 +3897,8 @@ namespace KaonaWheelNative
             };
             INPUT[] arr = new INPUT[] { input };
             SendInput(1, arr, Marshal.SizeOf(typeof(INPUT)));
+            if (keyUp) _pressedInputs.Remove(vk);
+            else EndPress();
         }
 
         private static void SendUnicodeText(string text)
@@ -3489,9 +3955,11 @@ namespace KaonaWheelNative
 
         private static void SendMouseBtn(string button, bool down)
         {
+            button = (button ?? "left").ToLowerInvariant();
+            if (down && !BeginPress(button)) return;
             uint flag = 0;
             uint mData = 0;
-            switch ((button ?? "left").ToLowerInvariant())
+            switch (button)
             {
                 case "right": flag = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP; break;
                 case "middle": flag = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP; break;
@@ -3515,6 +3983,8 @@ namespace KaonaWheelNative
                 }
             };
             SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
+            if (down) EndPress();
+            else _pressedInputs.Remove(button);
         }
 
         private static void SendMouseWheel(int delta, bool horizontal)
@@ -3675,7 +4145,8 @@ namespace KaonaWheelNative
             if (string.IsNullOrEmpty(appId)) return false;
             string low = appId.ToLowerInvariant();
             return low.Contains("msedgewebview2") ||
-                   low.Contains("kaona") ||
+                   low.Contains("kaona") || low.Contains("kaolu") ||
+                   low.Contains("kao player") || low.Contains("kao-player") ||
                    low.Contains("spotify") ||
                    low.Contains("musicbee") ||
                    low.Contains("foobar") ||
@@ -3728,7 +4199,7 @@ namespace KaonaWheelNative
                 }
 
                 // 2. No session is Playing right now (e.g. async track transition after SkipNext, or user paused).
-                //    Stick to _pinnedMediaSourceApp so an idle browser tab never hijacks Kaona Music!
+                //    Stick to _pinnedMediaSourceApp so an idle browser tab never hijacks Kaolu Player!
                 if (!string.IsNullOrEmpty(_pinnedMediaSourceApp))
                 {
                     GlobalSystemMediaTransportControlsSession pinnedFallback = null;
@@ -4367,6 +4838,16 @@ namespace KaonaWheelNative
             return defVal;
         }
 
+        private static double GetDouble(Dictionary<string, object> d, string key, double defVal)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v != null)
+            {
+                try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch { }
+            }
+            return defVal;
+        }
+
         private static bool GetBool(Dictionary<string, object> d, string key, bool defVal)
         {
             object v;
@@ -4597,9 +5078,37 @@ namespace KaonaWheelNative
         [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
         private static extern bool SystemParametersInfoSet(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
         [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+#if RECORD_INPUT
+        // Test build (scripts/check-macro-release.mts): writes the keys and buttons instead of sending them.
+        private static uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize)
+        {
+            foreach (INPUT input in pInputs)
+            {
+                bool key = input.type == INPUT_KEYBOARD;
+                Console.Error.WriteLine("INPUT " + (key
+                    ? "key " + input.u.ki.wVk + " " + ((input.u.ki.dwFlags & KEYEVENTF_KEYUP) != 0 ? "up" : "down")
+                    : "mouse " + input.u.mi.dwFlags + " " + input.u.mi.mouseData));
+            }
+            return nInputs;
+        }
+#else
         [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+#endif
+#if RECORD_INPUT
+        // Test build: the window in front and the clipboard changes are set by "test_desktop".
+        private static readonly IntPtr TestOwnWindow = new IntPtr(999);
+        private static IntPtr _testFront = IntPtr.Zero;
+        private static volatile uint _testClipSeq = 1;
+        private static IntPtr GetForegroundWindow() { return _testFront; }
+        private static bool SetForegroundWindow(IntPtr hWnd) { _testFront = hWnd; return true; }
+        private static uint GetClipboardSequenceNumber() { return _testClipSeq; }
+#else
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+#endif
+        private const uint GA_ROOTOWNER = 3;
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -4652,7 +5161,7 @@ namespace KaonaWheelNative
         [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
         [DllImport("user32.dll")] private static extern bool LockWorkStation();
-        [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")] private static extern IntPtr GetOpenClipboardWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string lpszFormat);
         [DllImport("user32.dll")] private static extern bool IsClipboardFormatAvailable(uint format);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr hWndNewOwner);
@@ -4689,7 +5198,7 @@ namespace KaonaWheelNative
                 var sbTitle = new StringBuilder(256);
                 if (GetWindowText(hWnd, sbTitle, sbTitle.Capacity) <= 0) return true;
                 string title = sbTitle.ToString().Trim();
-                if (string.IsNullOrEmpty(title) || title == "Program Manager" || title.StartsWith("Kaona Wheel"))
+                if (string.IsNullOrEmpty(title) || title == "Program Manager" || title.StartsWith("Kaolu Ring") || title.StartsWith("Kaolu Wheel") || title.StartsWith("Kao Wheel") || title.StartsWith("Kaona Wheel"))
                     return true;
 
                 uint pid;
@@ -4718,9 +5227,9 @@ namespace KaonaWheelNative
                 }
 
                 string exeLow = (exeName ?? "").ToLowerInvariant();
-                if (exeLow == "kaona wheel.exe" || exeLow == "textinputhost.exe" || exeLow == "applicationframehost.exe" && title == "Settings")
+                if (exeLow == "kaolu ring.exe" || exeLow == "kaolu wheel.exe" || exeLow == "kao wheel.exe" || exeLow == "kaona wheel.exe" || exeLow == "textinputhost.exe" || exeLow == "applicationframehost.exe" && title == "Settings")
                 {
-                    // Allow Settings, skip Kaona Wheel / TextInputHost
+                    // Allow Settings, skip Kaolu Ring / TextInputHost
                     if (exeLow != "applicationframehost.exe") return true;
                 }
 
@@ -5030,7 +5539,7 @@ namespace KaonaWheelNative
             return found;
         }
 
-        /// <summary>Bluetooth and audio names may use different apostrophes ("Lucas's" / "Lucas’s").</summary>
+        /// <summary>Bluetooth and audio names may use different apostrophes ("Nora's" / "Nora’s").</summary>
         private static string NormalizeName(string s)
         {
             return (s ?? "").Replace('’', '\'').Replace('‘', '\'').Replace(' ', ' ').Trim();

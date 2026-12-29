@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Kaona Kit 1.3.0 in Kaona Wheel: headless Chrome check of the built app (dist/),
-// modelled on the shared Kaona kit verifier-motion script.
+// Kaona Kit 1.3.0 in Kaolu Ring: headless Chrome check of the built app (dist/),
+// modelled on the shared Kaona Kit verifier-motion script.
 //
 //   npm run build && node scripts/verify-kit-motion.mjs [--chrome=path] [--cdp=9614] [--http=5614]
 //

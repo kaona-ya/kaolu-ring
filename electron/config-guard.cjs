@@ -1,5 +1,5 @@
 // Validation of configuration data that comes from OUTSIDE this device
-// (imported .kaonawheel.json / .kaonaprofile.json files, Kaona Cloud Sync).
+// (imported .kaoluring.json / .kaoluprofile.json files, those of earlier names too, cloud sync).
 //
 // Two jobs:
 //  1. Structure: closed list of action types and fields, typed and bounded.
@@ -57,6 +57,28 @@ function strList(v, maxItems, maxLen) {
 function iconDataUrl(v) {
   if (typeof v !== "string" || v.length > MAX_ICON_URL) return undefined;
   return ICON_DATA_URL_RE.test(v) ? v : undefined;
+}
+
+// Modifier names the native modules know (upper case). They type nothing by themselves.
+const MODIFIER_KEYS = new Set([
+  "CTRL", "CONTROL", "LCTRL", "LEFTCTRL", "RCTRL", "RIGHTCTRL", "PRIMARY",
+  "ALT", "OPTION", "LALT", "LEFTALT", "RALT", "RIGHTALT", "ALTGR", "ALTGRAPH",
+  "SHIFT", "MAJ", "LSHIFT", "LEFTSHIFT", "RSHIFT", "RIGHTSHIFT",
+  "WIN", "WINDOWS", "META", "CMD", "COMMAND", "SUPER", "LWIN", "RWIN", "RIGHTWIN",
+]);
+
+/**
+ * True when a shortcut presses several keys besides its modifiers: played in
+ * order, they type a text. The Studio only records modifiers and one key.
+ */
+function typesSeveralKeys(keys) {
+  if (!Array.isArray(keys)) return false;
+  const pressed = keys
+    .map((k) => String(k).trim())
+    // A name may hold a whole chord ("A+B"); "+" alone is a key.
+    .flatMap((k) => (k.length > 1 ? k.split("+") : [k]))
+    .filter((k) => k.trim() && !MODIFIER_KEYS.has(k.trim().toUpperCase()));
+  return pressed.length > 1;
 }
 
 // Field readers per action type. A field absent from this table never survives.
@@ -132,6 +154,7 @@ function sanitizeAction(action, depth = 0) {
   if (action.type === "open_target" && (!out.targetKind || typeof out.target !== "string")) {
     return null;
   }
+  if (action.type === "shortcut" && typesSeveralKeys(out.keys)) return null;
   return out;
 }
 
@@ -419,8 +442,8 @@ const LOCAL_ONLY_SETTINGS = [
 ];
 
 /**
- * Full .kaonawheel.json import. Returns a config object safe to hand to
- * deepMergeConfig, or throws when the file is not a Kaona Wheel configuration.
+ * Full .kaoluring.json import. Returns a config object safe to hand to
+ * deepMergeConfig, or throws when the file is not a Kaolu Ring configuration.
  * `localConfig` supplies the settings an imported file may not change.
  */
 function sanitizeImportedConfig(raw, localConfig) {
@@ -467,6 +490,28 @@ function sanitizeImportedConfig(raw, localConfig) {
       });
   }
   return out;
+}
+
+const isWheelProfile = (p) => isObj(p) && typeof p.id === "string" && p.id !== "" && Array.isArray(p.ring1);
+
+/**
+ * Is this the content of a settings file? Valid JSON is not enough: [], null, {"profiles":[]}
+ * or a list with an entry that is not a profile are damaged files. Files of version 1.0.0
+ * only need their settings, the rest of them is not read (see deepMergeConfig in main.cjs).
+ */
+function isSettingsFileContent(raw) {
+  if (!isObj(raw) || !isObj(raw.settings)) return false;
+  if (raw.version === "1.0.0") return true;
+  return Array.isArray(raw.profiles) && raw.profiles.length > 0 && raw.profiles.every(isWheelProfile);
+}
+
+/** The valid parts of a settings file that is not whole, null when there is none. */
+function validSettingsParts(raw) {
+  if (!isObj(raw)) return null;
+  const profiles = Array.isArray(raw.profiles) ? raw.profiles.filter(isWheelProfile) : [];
+  const settings = isObj(raw.settings) ? raw.settings : {};
+  if (profiles.length === 0 && Object.keys(settings).length === 0) return null;
+  return { ...raw, profiles, settings };
 }
 
 /**
@@ -534,11 +579,24 @@ function resolvedUrlTarget(target) {
   return /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(t) ? t : "https://" + t;
 }
 
+// Control characters and line separators act as keys: a line break runs a command
+// when the focused window is a terminal, a tab moves to the next button.
+// {enter} and {tab} are replaced by them when the text is typed.
+const TYPED_KEY_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\{(?:enter|tab)\}/i;
+
+/** The text as shown in a question: its invisible control characters get a visible sign. */
+function showControlCharacters(text) {
+  return text
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, (c) => String.fromCharCode(0x2400 + c.charCodeAt(0)))
+    .replace(/\u007f/g, "\u2421")
+    .replace(/[\u0080-\u009f]/g, "\ufffd");
+}
+
 /**
  * Describes what a single action can launch, or null when it is harmless.
  * Sensitive: anything that starts a program, a command line or a non-web URL,
- * opens an arbitrary file, or types text containing a line break or the {enter}
- * token (which runs a command when the focused window is a terminal).
+ * opens an arbitrary file, types a text containing a control character, or
+ * presses several keys in a row.
  */
 function describeSensitiveAction(action) {
   if (!isObj(action)) return null;
@@ -561,8 +619,12 @@ function describeSensitiveAction(action) {
       detail: action.filePath,
     };
   }
-  if (action.type === "text_snippet" && /[\r\n]|\{enter\}/i.test(String(action.text || ""))) {
-    return { fp: sha(["text_snippet", String(action.text)]), kind: "text", detail: String(action.text) };
+  if (action.type === "text_snippet" && TYPED_KEY_RE.test(String(action.text || ""))) {
+    return { fp: sha(["text_snippet", String(action.text)]), kind: "text", detail: showControlCharacters(String(action.text)) };
+  }
+  if (action.type === "shortcut" && typesSeveralKeys(action.keys)) {
+    const keys = action.keys.map(String);
+    return { fp: sha(["shortcut", keys]), kind: "text", detail: showControlCharacters(keys.join(" + ")) };
   }
   return null;
 }
@@ -650,4 +712,6 @@ module.exports = {
   isLikelySecretText,
   containsSecretText,
   stripUnsafeIconUrls,
+  isSettingsFileContent,
+  validSettingsParts,
 };

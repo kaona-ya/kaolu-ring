@@ -1,0 +1,20 @@
+{
+  "brand": "Kaolu",
+  "suite": "Kaolu Suite",
+  "signIn": "Kaolu ID",
+  "account": { "fr": "Compte Kaolu", "en": "Kaolu Account" },
+  "app": "Kaolu Ring",
+  "slug": "kaolu-ring",
+  "fileName": "KaoluRing",
+  "scheme": "kaoluring",
+  "earlierNames": ["Kaolu Wheel", "Kao Wheel", "Kaona Wheel"],
+  "apps": {
+    "wheel": "Kaolu Ring",
+    "voice": "Kaolu Voice",
+    "clip": "Kaolu Capture",
+    "lab": "Kaolu Lab",
+    "player": "Kaolu Player",
+    "files": "Kaolu Files",
+    "cam": "Kaolu Cam"
+  }
+}

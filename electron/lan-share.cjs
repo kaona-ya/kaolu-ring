@@ -27,8 +27,9 @@ function lstatRegularFile(filePath) {
 
 /**
  * Opens the shared file once and checks the descriptor, not the path: it must
- * still be the very file chosen when the link was made (same volume and file
- * id). A file swapped since, or a link put in its place, is refused.
+ * still be the very file chosen when the link was made (same volume, file id
+ * and creation date: Linux gives the id of a deleted file to the next one). A
+ * file swapped since, or a link put in its place, is refused.
  * Returns { fd, size } or null.
  */
 function openSharedFile(entry) {
@@ -37,7 +38,7 @@ function openSharedFile(entry) {
   try {
     fd = fs.openSync(entry.realPath, fs.constants.O_RDONLY | noFollow);
     const st = fs.fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino) throw new Error("changed");
+    if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino || st.birthtimeNs !== entry.birthtimeNs) throw new Error("changed");
     return { fd, size: st.size };
   } catch {
     if (fd !== null) {
@@ -217,6 +218,7 @@ function createLanShareService({ getLocalLanIp, openOverlayTool, broadcast, msgL
       realPath,
       dev: pinned.dev,
       ino: pinned.ino,
+      birthtimeNs: pinned.birthtimeNs,
       expiresAt: Date.now() + LAN_SHARE_TTL_MS,
       downloads: 0,
     });

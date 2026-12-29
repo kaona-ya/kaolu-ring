@@ -9,7 +9,7 @@ export interface WheelSkinMeta {
 }
 
 export const WHEEL_SKINS: WheelSkinMeta[] = [
-  { id: "kaona_glass", icon: "Disc", labelFr: "Verre Kaona", labelEn: "Kaona Glass" },
+  { id: "kaona_glass", icon: "Disc", labelFr: "Verre Kaolu", labelEn: "Kaolu Glass" },
   { id: "floating_pills", icon: "LayoutGrid", labelFr: "Bulles Flottantes", labelEn: "Floating Pills" },
   { id: "minimal_orbit", icon: "Compass", labelFr: "Orbite Épurée", labelEn: "Minimal Orbit" },
   { id: "tactical_hud", icon: "Crosshair", labelFr: "HUD Précision", labelEn: "Tactical HUD" },

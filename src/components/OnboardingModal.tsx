@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FloatPortal } from "./StudioShell";
+import { StudioDialog } from "./StudioDialog";
 import type {
   KaonaWheelConfig,
   OsPermissionsStatus,
@@ -13,6 +13,7 @@ import { haptics } from "../core/haptics";
 import { KaonaIcon } from "../core/icons";
 import { t } from "../core/i18n";
 import { tp } from "../core/i18nPanels";
+import { ST } from "../core/i18nStudio";
 
 interface OnboardingModalProps {
   config: KaonaWheelConfig;
@@ -26,6 +27,9 @@ interface OnboardingModalProps {
 /** The engine can take a few seconds to come up: re-check quietly before saying anything. */
 const ENGINE_RETRIES = 8;
 const ENGINE_RETRY_MS = 1500;
+
+/** Deferred on a first run (electron/hook-deferral.cjs): the shortcut works, the engine starts at the first press. */
+const isEngineReady = (st: OsPermissionsStatus | null) => Boolean(st && (st.daemonReady !== false || st.daemonDeferred));
 
 type Step = 0 | 1 | 2;
 
@@ -111,7 +115,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     const attempt = async () => {
       const st = await refreshPermissions();
       if (cancelled) return;
-      if (st && st.daemonReady !== false) {
+      if (isEngineReady(st)) {
         setEngineGaveUp(false);
         return;
       }
@@ -174,7 +178,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     retriesRef.current = 0;
     setEngineGaveUp(false);
     refreshPermissions().then((st) => {
-      if (!st || st.daemonReady === false) setEngineGaveUp(true);
+      if (!isEngineReady(st)) setEngineGaveUp(true);
     });
   };
 
@@ -221,7 +225,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   const platform = perms?.platform || wheelBridge.platform || "win32";
   const trig = config.settings.trigger;
-  const engineReady = perms?.daemonReady !== false && perms !== null;
+  const engineReady = isEngineReady(perms);
 
   const stepsMeta: Array<{ title: string; icon: string }> = [
     { title: tp(locale, "onb.step1Title"), icon: "Shield" },
@@ -241,12 +245,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   };
 
   return (
-    <FloatPortal>
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-      <div
-        className="w-full max-w-xl k-card-elevated kg-float overflow-hidden shadow-2xl animate-wheel-bloom flex flex-col max-h-[90vh]"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
+    <StudioDialog
+      label={tp(locale, "onb.welcomeBadge")}
+      onClose={finishOnboarding}
+      closeOnBackdrop={false}
+      className="w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
         {/* Header */}
         <div className="px-6 py-4 border-b border-[var(--k-line)] flex items-center justify-between gap-3">
           <div>
@@ -279,7 +283,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 key={idx}
                 type="button"
                 onClick={() => setStep(idx as Step)}
-                className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition ${
+                className={`px-2.5 rounded-[9px] border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition h-8 ${
                   active
                     ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                     : done
@@ -353,10 +357,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   <div className="p-3.5 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)] flex items-center justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-[var(--k-fg)]">
-                        macOS Accessibility
+                        {ST(locale, "perm.access")}
                       </div>
                       <div className="text-[11px] text-[var(--k-dim)]">
-                        System Settings → Privacy & Security → Accessibility
+                        {ST(locale, "perm.accessSub")}
                       </div>
                     </div>
                     {perms?.accessibilityGranted ? (
@@ -378,10 +382,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   <div className="p-3.5 rounded-xl bg-[var(--k-panel)] border border-[var(--k-line)] flex items-center justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-[var(--k-fg)]">
-                        macOS Screen Recording
+                        {ST(locale, "perm.screen")}
                       </div>
                       <div className="text-[11px] text-[var(--k-dim)]">
-                        System Settings → Privacy & Security → Screen Recording
+                        {ST(locale, "perm.screenSub")}
                       </div>
                     </div>
                     {perms?.screenCaptureGranted ? (
@@ -441,10 +445,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           setCopiedCmd(true);
                           setTimeout(() => setCopiedCmd(false), 2000);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-[var(--k-panel-2)] text-[11px] text-[var(--k-fg)] flex items-center gap-1 cursor-pointer shrink-0"
+                        className="px-2.5 rounded-[9px] bg-[var(--k-panel-2)] text-[11px] text-[var(--k-fg)] flex items-center gap-1 cursor-pointer shrink-0 h-8"
                       >
                         <KaonaIcon name={copiedCmd ? "Check" : "Copy"} size={11} />
-                        <span>Copy</span>
+                        <span>{ST(locale, copiedCmd ? "ui.copied" : "ui.copy")}</span>
                       </button>
                     </div>
                   )}
@@ -475,7 +479,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         key={p}
                         type="button"
                         onClick={() => applyPreset(p)}
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                        className={`px-3 rounded-[9px] border text-xs font-semibold cursor-pointer transition h-8 inline-flex items-center justify-center ${
                           presetActive(p)
                             ? "bg-[var(--kg-tint-soft)] border-transparent text-[var(--k-fg)]"
                             : "bg-[var(--k-surface)] hover:bg-[var(--k-panel-2)] border-[var(--k-line)] text-[var(--k-fg)]"
@@ -483,7 +487,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       >
                         {presetLabels[p]}
                         {p === "alt_space" && (
-                          <span className="ms-1.5 text-[10px] font-normal text-[var(--k-accent)]">
+                          <span className="ms-1.5 text-[11px] font-normal text-[var(--k-accent)]">
                             {tp(locale, "onb.RecommendedDemo")}
                           </span>
                         )}
@@ -493,7 +497,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   <button
                     type="button"
                     onClick={toggleCapture}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                    className={`px-3 rounded-[9px] text-xs font-medium flex items-center gap-1.5 cursor-pointer h-8 ${
                       capturing
                         ? "bg-amber-500/20 border border-amber-400 text-[var(--k-warn)] animate-pulse"
                         : "bg-[var(--k-surface)] hover:bg-[var(--k-panel-2)] border border-[var(--k-line-strong)] text-[var(--k-fg)]"
@@ -508,7 +512,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               {captureIssue && (
                 <div
                   role="alert"
-                  className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/40 text-[11.5px] text-[var(--k-fg)] flex flex-wrap items-center justify-between gap-2"
+                  className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/40 text-xs text-[var(--k-fg)] flex flex-wrap items-center justify-between gap-2"
                 >
                   <span className="flex-1 min-w-0">
                     {captureIssue === "reserved"
@@ -619,9 +623,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             </button>
           )}
         </div>
-      </div>
-    </div>
-    </FloatPortal>
+    </StudioDialog>
   );
 };
 

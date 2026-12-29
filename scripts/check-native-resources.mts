@@ -3,22 +3,53 @@
 // same profile exits with code 71.
 import assert from "node:assert/strict";
 import path from "node:path";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { startedDirectly } from "./main-functions.mts";
 
 const require = createRequire(import.meta.url);
 
 type Sample = { threads: number; handles: number };
 
-function sample(pid: number): Sample {
-  const out = execFileSync(
-    "powershell",
-    ["-NoProfile", "-Command", `$q=Get-Process -Id ${pid}; "$($q.Threads.Count) $($q.HandleCount)"`],
-    { encoding: "utf8" }
-  ).trim();
-  const [threads, handles] = out.split(" ").map(Number);
-  return { threads, handles };
+const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
+
+/** Reads the threads and handles of a process several times a second, until it ends. */
+function startSampler(pid: number) {
+  const loop = `while ($q = Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { "$($q.Threads.Count) $($q.HandleCount)"; Start-Sleep -Milliseconds 100 }`;
+  const proc = spawn("powershell", ["-NoProfile", "-Command", loop], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  let readings: Sample[] = [];
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (c: string) => {
+    buf += c;
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop()!;
+    for (const line of lines) {
+      const [threads, handles] = line.trim().split(" ").map(Number);
+      if (threads > 0 && handles > 0) readings.push({ threads, handles });
+    }
+  });
+  return {
+    /** Median of the next `count` readings. */
+    next: async (count: number): Promise<Sample> => {
+      readings = [];
+      await waitFor(() => readings.length >= count, 30000, "relevés du module");
+      return { threads: median(readings.map((r) => r.threads)), handles: median(readings.map((r) => r.handles)) };
+    },
+    stop: () => proc.kill(),
+  };
 }
+
+/**
+ * The thread pool grows by steps, fifteen threads at most in all, then stays. One thread kept
+ * every 50 requests adds more than twenty-five over the whole series: the limits are between the
+ * two. A thread of the pool holds about seven handles.
+ */
+const ROUNDS = 11;
+const REQUESTS_PER_ROUND = 100;
+const MAX_NEW_THREADS = 20;
+const MAX_NEW_HANDLES = 160;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -53,29 +84,31 @@ export async function checkNativeResources(root: string): Promise<void> {
   if (process.platform !== "win32") return;
   const exe = path.join(root, "native", "wheel-hook.exe");
 
-  // 1. Flat threads and handles across repeated rehooks and polling commands, three rounds.
+  // 1. Flat threads and handles across repeated rehooks and polling commands.
   {
     const m = startModule(exe);
+    const sampler = startSampler(m.proc.pid!);
     try {
       await waitFor(() => m.events.some((e) => e.ev === "ready"), 8000, "ready");
-      await sleep(1500);
       const rounds: Sample[] = [];
-      for (let round = 0; round < 3; round++) {
-        for (let i = 0; i < 150; i++) {
+      for (let round = 0; round < ROUNDS; round++) {
+        for (let i = 0; i < REQUESTS_PER_ROUND; i++) {
           m.send({ cmd: "rehook", reqId: `r${round}-${i}` });
           m.send({ cmd: "get_media", reqId: `m${round}-${i}` });
           m.send({ cmd: "get_brightness" });
-          await sleep(30);
+          if (i % 2) await sleep(15);
         }
-        await sleep(2500);
-        rounds.push(sample(m.proc.pid!));
+        await sleep(300);
+        rounds.push(await sampler.next(5));
       }
-      const first = rounds[0];
-      const last = rounds[rounds.length - 1];
-      assert.ok(last.threads <= first.threads + 5, `Threads en hausse : ${first.threads} -> ${last.threads}`);
-      assert.ok(last.handles <= first.handles + 60, `Handles en hausse : ${first.handles} -> ${last.handles}`);
-      assert.ok(last.threads < 80, `Trop de threads : ${last.threads}`);
+      const threads = rounds.map((r) => r.threads);
+      const handles = rounds.map((r) => r.handles);
+      if (process.env.KAONA_CHECK_VERBOSE) console.log(`    threads ${threads.join(" ")} | handles ${handles.join(" ")}`);
+      assert.ok(threads[ROUNDS - 1] <= threads[0] + MAX_NEW_THREADS, `Threads en hausse : ${threads.join(" -> ")}`);
+      assert.ok(handles[ROUNDS - 1] <= handles[0] + MAX_NEW_HANDLES, `Handles en hausse : ${handles.join(" -> ")}`);
+      assert.ok(threads[ROUNDS - 1] < 80, `Trop de threads : ${threads.join(" -> ")}`);
     } finally {
+      sampler.stop();
       m.proc.kill();
     }
     console.log("  ✓ Module natif : threads et handles stables après relances et interrogations répétées");
@@ -130,3 +163,5 @@ export async function checkNativeResources(root: string): Promise<void> {
   assert.equal(pol.onExit(1, 90_000, 0).delayMs, 1000, "Une longue exécution remet le compte à zéro");
   console.log("  ✓ Relance du module natif : espacée, plafonnée, sans relance après les codes 70 et 71");
 }
+
+if (startedDirectly(import.meta.url)) await checkNativeResources(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));

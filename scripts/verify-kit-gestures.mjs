@@ -28,10 +28,10 @@ const openSettings = async (h, category) => {
 const TEMPLATE_BTN = `[...document.querySelectorAll('button')].find((b) => b.className.includes('justify-between px-2.5 py-2 rounded-lg'))`;
 const yes = (ok, why) => (ok ? null : why);
 
-// Kit 1.3.0 "Interface sounds" (Settings > Appearance): each gesture starts from all sounds on.
+// Kit 1.3.0 "Interface sounds" (Settings opens on it): each gesture starts from all sounds on.
 const SOUNDS = ".k-sounds";
 const soundsReset = async (h) => {
-  await openSettings(h, "appearance");
+  await openSettings(h);
   await h.ev(`(() => { const S = window.KaonaSons; S.couper(false); for (const g of S.groupes()) S.couperGroupe(g.id, false); return true; })()`);
   await h.sleep(150);
 };

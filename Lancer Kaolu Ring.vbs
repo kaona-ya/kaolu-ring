@@ -1,7 +1,7 @@
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
-exePath = dir & "\release\win-unpacked\Kaona Wheel.exe"
+exePath = dir & "\release\win-unpacked\Kaolu Ring.exe"
 
 If fso.FileExists(exePath) Then
   shell.Run """" & exePath & """", 0, False

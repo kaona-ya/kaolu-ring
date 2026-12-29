@@ -516,7 +516,6 @@ export interface AppRuntimeInfo {
   version: string;
   latestVersion: string;
   upToDate: boolean;
-  buildDate: string;
   platform: string;
   arch: string;
   exePath: string;
@@ -529,6 +528,8 @@ export interface AppRuntimeInfo {
   /** False on Windows when installed in a per-user folder: Administrator mode is refused there. */
   adminModeAvailable?: boolean;
   checkedAt?: string;
+  /** The last check got no answer: the installed version may not be the latest. */
+  checkFailed?: boolean;
   downloadUrl?: string;
   sha256?: string;
   releaseNotes?: string;
@@ -660,6 +661,8 @@ export interface ClipboardItem {
 export interface OsPermissionsStatus {
   platform: string;
   daemonReady: boolean;
+  /** Windows, first run: the engine waits for the first press, the shortcut already opens the wheel. */
+  daemonDeferred?: boolean;
   isAdmin?: boolean;
   accessibilityGranted: boolean;
   screenCaptureGranted: boolean;
@@ -806,7 +809,7 @@ export interface KaonaAccountUser {
   id: string;
   email: string;
   handle?: string;
-  /** Kaona ID administrator, from GET /v1/auth/me (true only when the API says so). */
+  /** Kaolu Account administrator, from GET /v1/auth/me (true only when the API says so). */
   isAdmin?: boolean;
 }
 
@@ -817,8 +820,13 @@ export interface KaonaAccountState {
   syncing: boolean;
   lastSyncAt: string | null;
   lastError?: string | null;
-  /** Signed in, but the user has not yet agreed to sync this device. */
+  lastErrorCode?: "expired" | "failed" | null;
+  /** Signed in, but the user has not yet agreed to sync this device, nor refused. */
   needsConsent?: boolean;
+  /** Signed in, and the user agreed to sync this device. */
+  syncOn?: boolean;
+  /** The account already holds settings, others than this device's: the user says which ones to keep. */
+  firstSyncQuestion?: { accountAt: number | null } | null;
   /** Synced items held back because they contain an API key, private key or token. */
   withheldCount?: number;
   cloudDisabled?: boolean;
@@ -925,8 +933,11 @@ export interface BugReportResult {
 export interface OverlayOpenPayload {
   rawCursorX: number;
   rawCursorY: number;
+  /** Wanted centre: under the pointer or in the middle of the screen. The wheel moves it away from the edges. */
   centerX: number;
   centerY: number;
+  /** Size of the screen the wheel opens on (the page may still have the size of the previous one). */
+  view?: { width: number; height: number };
   ts: number;
   startLocked: boolean;
   profile: {

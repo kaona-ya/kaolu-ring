@@ -1,6 +1,6 @@
-// Client of Kaona Capture's local bridge (http://127.0.0.1:18769).
+// Client of Kaolu Capture's local bridge (http://127.0.0.1:18769).
 //
-// Since Kaona Capture 1.7.5 (bridge-auth.cjs on its side), every route except
+// Since Kaolu Capture 1.7.5 (bridge-auth.cjs on its side), every route except
 // GET /api/health requires a 32-byte token, sent as `X-Kaona-Token`. Capture
 // writes it, for the current user only, to:
 //   Windows  %APPDATA%\Kaona Shared\capture-bridge.json
@@ -101,7 +101,7 @@ function bridgeProofMatches(given, token, challenge) {
   return a.length === b.length && nodeCrypto.timingSafeEqual(a, b);
 }
 
-/** Same rule as Kaona Capture (kaona-clipboard.cjs, resolveKaonaSharedRoot). */
+/** Same rule as Kaolu Capture (kaona-clipboard.cjs, resolveKaonaSharedRoot). */
 function resolveKaonaSharedRoot(platform = process.platform, env = process.env, home = nodeOs.homedir()) {
   if (platform === "win32") return env.APPDATA || path.join(home, "AppData", "Roaming");
   if (platform === "darwin") return path.join(home, "Library", "Application Support");

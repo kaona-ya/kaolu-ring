@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { FloatPortal, KeyCaps } from "./StudioShell";
+import { KeyCaps } from "./StudioShell";
+import { StudioDialog } from "./StudioDialog";
 import { KaonaToggle } from "./KaonaToggle";
 import { chordFromEvent, checkChord, type CapturedChord, type ShortcutMap, type UserShortcut } from "../core/shortcuts";
 import { ts } from "../core/i18nShell";
@@ -34,6 +35,9 @@ export function ShortcutDialog({ locale, isMac, actionId, actionName, names, cur
         onClose();
         return;
       }
+      // Without a modifier these keys move between the buttons and press them: none can be a shortcut.
+      const bare = !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (bare && (e.key === "Tab" || ((e.key === "Enter" || e.key === " ") && document.activeElement?.closest("button, [role=switch]")))) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
@@ -74,9 +78,7 @@ export function ShortcutDialog({ locale, isMac, actionId, actionName, names, cur
   };
 
   return (
-    <FloatPortal>
-    <div className="kg-modal" role="dialog" aria-modal="true" aria-label={actionName} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="kg-modal__card kg-float">
+    <StudioDialog label={ts(locale, "shortcut.dialogTitle").replace("{name}", actionName)} onClose={onClose} className="kg-modal__card">
         <h2 className="kg-modal__title">{ts(locale, "shortcut.dialogTitle").replace("{name}", actionName)}</h2>
         <div className="kg-modal__keys" aria-live="polite">
           {shown.length > 0 ? <KeyCaps keys={shown} /> : <span className="kg-modal__hint">{ts(locale, "shortcut.press")}</span>}
@@ -84,7 +86,7 @@ export function ShortcutDialog({ locale, isMac, actionId, actionName, names, cur
         <p className="kg-modal__msg" role="alert">{message}</p>
         {canGlobal && (
           <label className="kg-modal__check">
-            <KaonaToggle checked={global} onChange={setGlobal} />
+            <KaonaToggle checked={global} onChange={setGlobal} label={ts(locale, "shortcut.global")} />
             <span>{ts(locale, "shortcut.global")}</span>
           </label>
         )}
@@ -102,8 +104,6 @@ export function ShortcutDialog({ locale, isMac, actionId, actionName, names, cur
             <span className="k-lab">{ts(locale, "shortcut.save")}</span>
           </button>
         </div>
-      </div>
-    </div>
-    </FloatPortal>
+    </StudioDialog>
   );
 }
