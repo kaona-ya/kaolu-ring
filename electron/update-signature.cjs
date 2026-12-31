@@ -3,8 +3,7 @@
 // Why: the manifest (version, URL, SHA-256) comes from kaona-api, relayed by
 // Kaolu Suite. Whoever controls either server could point every Wheel at a
 // file of their choice with its matching SHA-256. A signature made offline with
-// a private key that never sits on those servers closes that gap (securite.json,
-// "Update download checked only by SHA-256 from the same manifest", P1).
+// a private key that never sits on those servers closes that gap.
 //
 // Format (same scheme as Kaolu Lab's v2 signatures, scripts/sign-update.mjs):
 //   <installer>.sig, next to the installer in kaona-api: one line, 128 hex chars,
