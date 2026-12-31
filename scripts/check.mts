@@ -1179,8 +1179,9 @@ async function main() {
   logPass("Configuration v2.5.2, Multi-Écrans Mixed-DPI, Mode Même Roue Partout, Glisser-Déposer, Sous-Roues, Boutons Souris, Parité Mac/Linux & 15 langues validés");
 
   // 4b. v2.5.1 Production Hardening: Zero Personal Data, ASAR Packer, OTA SHA-256, Sleep/Resume & UIPI
+  // Motifs génériques : adresse de réseau local, dossier personnel, autre disque que C:, nom d'appareil, e-mail.
   const forbiddenPersonalRe =
-    /192\.168\.|h0me\.[a-z]|private_browsing|Macbook de Lucas|\bE:(?:\\\\|\/)|roadmap-bot|uppwind|lucas@|Signature Lucas/i;
+    /192\.168\.|\/(?:Users|home)\/[a-z]|\bC:(?:\\\\|\/)Users(?:\\\\|\/)|\b[D-Z]:(?:\\\\|\/)|\b(?:MacBook|iMac|iPhone|iPad|PC) (?:de |d['’]|of )[A-Z]|[\w.+-]+@(?!example\.)[A-Za-z][\w-]*\.[a-z]{2,}/;
   function collectSourceFiles(dirAbs: string, exts: string[]): string[] {
     const out: string[] = [];
     for (const ent of fs.readdirSync(dirAbs, { withFileTypes: true })) {
@@ -1209,10 +1210,10 @@ async function main() {
     assert.equal(
       m,
       null,
-      `Donnée personnelle / serveur privé trouvé dans ${path.relative(root, fileAbs)} : "${m?.[0]}"`
+      `Donnée personnelle trouvée dans ${path.relative(root, fileAbs)} : "${m?.[0]}"`
     );
   }
-  logPass("Audit Zéro Donnée Personnelle (IP LAN, chemins E:\\, serveurs privés, emails) validé sur 100% des sources distribuées");
+  logPass("Zéro donnée personnelle (réseau local, dossiers et disques, noms d'appareil, e-mails) validé sur 100% des sources distribuées");
 
   // ASAR v4 Packer & Electron default_app.asar compatibility check
   const electronDefaultAsar = path.join(

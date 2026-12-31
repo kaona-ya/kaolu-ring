@@ -9,7 +9,7 @@ native/wheel-hook-macos
 .DS_Store
 Thumbs.db
 
-# Local notes and audit reports (contain exploit details: never publish)
+# Local notes
 a-lire/
 
 # Secrets, local data and editor state
